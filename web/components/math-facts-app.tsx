@@ -607,7 +607,6 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     let revealScheduled = false;
     let emptyRestarts = 0;
     let drainingResult = false;
-    let soundDetected = false;
     const isActive = () => recognitionRef.current === recognition && !answerHandledRef.current;
     const fail = (message: string) => {
       if (!isActive()) return;
@@ -622,18 +621,9 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     const finish = () => {
       if (!isActive()) return;
       if (!latestTranscript) {
-        if (ready && drainingResult && !soundDetected && soundResponseMsRef.current === null) {
-          // Successful capture followed by the full silent answer window is a
-          // timeout. Detected speech with a missing transcript remains invalid.
-          handleResponse(card, "No answer before the deadline", null, TIMEOUT_MS);
-          return;
-        }
-        const mode = numberSpeechActiveRef.current ? "Number" : recognition.processLocally ? "On-device" : "Browser";
-        const detail = soundResponseMsRef.current !== null
-          ? "Speech was detected, but no words were returned."
-          : soundDetected ? "Sound was detected, but no speech was recognized."
-            : "The browser reported no microphone sound. Check the selected microphone and input level.";
-        fail(`${mode} recognition: ${detail} Tap Mic to retry. No answer was scored.`);
+        // Once capture started, no answer is a learning timeout, even if the
+        // browser reported background sound or speech without a transcript.
+        handleResponse(card, "No answer within 5 seconds", null, TIMEOUT_MS);
         return;
       }
       const parsed = parseSpokenNumber(latestTranscript, voiceMappingsRef.current);
@@ -655,10 +645,11 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     const answerDeadline = () => {
       if (!isActive()) return;
       if (!recognition.usesWordTiming && parseSpokenNumber(latestTranscript, voiceMappingsRef.current) !== null) { finish(); return; }
-      // Stop capturing at four seconds, but let either engine return its
+      if (!latestTranscript && soundResponseMsRef.current === null) { finish(); return; }
+      // Stop capturing at five seconds, but let either engine return its
       // buffered result. abort() would discard that result entirely.
       drainingResult = true;
-      log("Four-second deadline: stop audio capture; wait for buffered transcript");
+      log("Five-second deadline: stop audio capture; wait for buffered transcript");
       setListenState("Finishing recognition…");
       timeoutRef.current = window.setTimeout(finish, SPEECH_RESULT_GRACE_MS);
       try { recognition.stop(); } catch { fail("Microphone stopped unexpectedly. Tap Mic to retry. No answer was scored."); }
@@ -683,14 +674,14 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         recognition.beginAnswerWindow?.(questionStartRef.current);
         recordPresentationRef.current();
         ready = true;
-        log("Question revealed; four-second timer started");
+        log("Question revealed; five-second timer started");
         if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
         setListenState("Listening — say your answer");
         timeoutRef.current = window.setTimeout(answerDeadline, TIMEOUT_MS);
       });
     };
     recognition.onsoundstart = () => {
-      if (isActive() && ready && !drainingResult) { soundDetected = true; log("Sound detected"); }
+      if (isActive() && ready && !drainingResult) { log("Sound detected"); }
     };
     recognition.onspeechstart = () => {
       if (isActive() && ready && !drainingResult && soundResponseMsRef.current === null) {
@@ -796,7 +787,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         // give extra answer time or record a second attempt.
         try { recognition.start(); }
         catch { fail("Microphone stopped. Tap Mic to retry."); }
-      } else { setRecognitionFailed(true); setListenState("No speech detected — tap Mic to retry"); }
+      } else { setListenState("Waiting for your answer…"); }
     };
     recognitionRef.current = recognition;
     // Startup failures do not count as a student's answer or consume answer time.

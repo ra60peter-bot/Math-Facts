@@ -27,7 +27,7 @@ function harness() {
   let now = 0, id = 0, recognizer;
   const timers = new Map(), answers = [], statuses = [], feedback = [], questionReady = [];
   const context = {
-    useCallback: fn => fn, flushSync: fn => fn(), TIMEOUT_MS: 4000, SPEECH_RESULT_GRACE_MS: 3000,
+    useCallback: fn => fn, flushSync: fn => fn(), TIMEOUT_MS: 5000, SPEECH_RESULT_GRACE_MS: 3000,
     AUTOMATICITY_CONFIG: {automaticityTargetMs:1500},
     navigator: { userAgent: "test browser" }, setSpeechReport() {},
     window: {
@@ -85,7 +85,7 @@ function harness() {
   };
 }
 
-test("startup delay does not consume the four-second answer window", () => {
+test("startup delay does not consume the five-second answer window", () => {
   const h = harness(); h.clock(1800); h.startAudio();
   assert.equal(h.context.questionStartRef.current, 1800);
   h.clock(2000); h.result("six"); h.expire(); assert.equal(h.answers[0][3], 200);
@@ -122,7 +122,7 @@ test("number engine flushes timing at deadline even with an interim number", () 
   h.recognition.stop = () => {stops++;}; h.startAudio();
   h.clock(3900); h.result("twenty eight"); h.expire();
   assert.equal(stops,1); assert.equal(h.answers.length,0);
-  h.clock(4600);
+  h.clock(5600);
   h.recognition.onresult({results:[{0:{transcript:"twenty eight"},length:1,isFinal:true}],speechStartedAt:3100});
   assert.equal(h.answers[0][3],3100);
 });
@@ -175,7 +175,7 @@ test("browser mode also flushes a pending short answer at the deadline", () => {
   const h = harness(); let stops = 0; h.recognition.stop = () => { stops++; };
   h.startAudio(); h.clock(850); h.recognition.onspeechstart(); h.expire();
   assert.equal(stops, 1); assert.equal(h.answers.length, 0);
-  h.clock(4150); h.result("six", true);
+  h.clock(5150); h.result("six", true);
   assert.equal(h.answers[0][2], 6); assert.equal(h.answers[0][3], 850);
 });
 
@@ -185,19 +185,19 @@ test("a single syllable delayed 1.5 seconds is not discarded by the old 800ms pr
     let captureStoppedAt = null;
     h.recognition.stop = () => { captureStoppedAt = h.context.performance.now(); };
     h.startAudio(); h.clock(3700); h.recognition.onspeechstart(); h.expire();
-    assert.equal(captureStoppedAt, 4000);
-    h.advance(5200); h.result("two");
+    assert.equal(captureStoppedAt, 5000);
+    h.advance(6500); h.result("two");
     assert.equal(h.feedback.at(-1),null); // unfinished wrong numbers stay neutral
-    h.clock(5700); h.result("two", true);
+    h.clock(7000); h.result("two", true);
     assert.equal(h.answers.length, 1); assert.equal(h.answers[0][2], 2); assert.equal(h.answers[0][3], 3700);
   }
 });
 
 test("recognition processing wait is bounded and late callbacks after expiry cannot score", () => {
   const h = harness(); h.startAudio(); h.recognition.onspeechstart(); h.expire(); h.expire();
-  assert.equal(h.context.performance.now(), 7000);
-  h.clock(7100); h.result("two", true);
-  assert.equal(h.answers.length, 0); assert.equal(h.context.recognitionRef.current, null);
+  assert.equal(h.context.performance.now(), 8000);
+  h.clock(8100); h.result("two", true);
+  assert.equal(h.answers.length, 1); assert.equal(h.answers[0][2], null); assert.equal(h.context.recognitionRef.current, null);
 });
 
 test("failed practice reports include raw alternatives, capture deadline and end", () => {
@@ -205,24 +205,27 @@ test("failed practice reports include raw alternatives, capture deadline and end
   h.startAudio(); h.clock(1000); h.result("The answer is", true, ["answer is"]);
   h.expire(); h.recognition.onend();
   assert.match(report, /choice 2: "answer is"/);
-  assert.match(report, /Four-second deadline: stop audio capture/);
+  assert.match(report, /Five-second deadline: stop audio capture/);
   assert.match(report, /Recognition ended/);
   assert.equal(h.answers.length, 0);
 });
 
-test("sound or speech without a transcript is a technical invalidity", () => {
-  for (const [event, expected] of [["onsoundstart", /Sound was detected/], ["onspeechstart", /Speech was detected/]]) {
-    const h = harness(); h.startAudio(); h.clock(500);
-    if (event) h.recognition[event]();
-    h.expire(); h.expire();
-    assert.equal(h.answers.length, 0); assert.match(h.statuses.at(-1), expected);
+test("sound or speech without a transcript records one unanswered attempt, not a mic failure", () => {
+  for (const event of ["onsoundstart", "onspeechstart"]) {
+    const h = harness(); h.startAudio(); h.clock(500); h.recognition[event]();
+    h.advance(8000);
+    assert.equal(h.answers.length, 1); assert.equal(h.answers[0][2], null);
+    assert.equal(h.answers[0][3], 5000);
+    assert.ok(!h.statuses.some(s => /retry|Check the selected microphone/.test(s)));
   }
 });
 
-test("successful capture with a full silent answer window records one timeout", () => {
-  const h=harness();h.startAudio();h.expire();h.expire();
-  assert.equal(h.answers.length,1);assert.equal(h.answers[0][2],null);assert.equal(h.answers[0][3],4000);
-  h.result("eight",true);assert.equal(h.answers.length,1);
+test("silence scores exactly at five seconds after reveal and ignores late callbacks", () => {
+  const h=harness();h.clock(1800);h.startAudio();h.advance(6799);
+  assert.equal(h.answers.length,0);h.advance(6800);
+  assert.equal(h.answers.length,1);assert.equal(h.answers[0][2],null);assert.equal(h.answers[0][3],5000);
+  assert.match(h.answers[0][1],/No answer within 5 seconds/);
+  h.result("eight",true);h.recognition.onend();assert.equal(h.answers.length,1);
 });
 
 test("on-device deadline stops capture and allows a buffered forty result to finish", () => {
@@ -230,22 +233,22 @@ test("on-device deadline stops capture and allows a buffered forty result to fin
   let stops = 0; h.recognition.stop = () => { stops++; };
   h.startAudio(); h.clock(900); h.recognition.onspeechstart();
   h.expire(); assert.equal(stops, 1); assert.equal(h.answers.length, 0);
-  h.clock(4200); h.result("forty", true);
+  h.clock(5200); h.result("forty", true);
   assert.equal(h.answers.length, 1); assert.equal(h.answers[0][2], 40); assert.equal(h.answers[0][3], 900);
 });
 
-test("on-device empty result offers retry without scoring a wrong answer", () => {
+test("on-device empty result records an unanswered attempt", () => {
   const h = harness(); h.context.localSpeechReadyRef.current = true; h.context.listen({ id: "local" });
   h.recognition.stop = () => {}; h.startAudio(); h.recognition.onspeechstart(); h.expire(); h.expire();
-  assert.equal(h.answers.length, 0);
-  assert.match(h.statuses.at(-1), /No answer was scored/);
+  assert.equal(h.answers.length, 1);
+  assert.equal(h.answers[0][2], null);
   assert.equal(h.context.recognitionRef.current, null);
 });
 
-test("on-device end during finalization and late results do not score an empty attempt", () => {
+test("on-device finalization scores an empty attempt once and ignores late results", () => {
   const h = harness(); h.context.localSpeechReadyRef.current = true; h.context.listen({ id: "local" });
   h.recognition.stop = () => {}; h.startAudio(); h.recognition.onspeechstart(); h.expire(); h.recognition.onend();
-  h.result("ten", true); assert.equal(h.answers.length, 0);
+  h.result("ten", true); assert.equal(h.answers.length, 1); assert.equal(h.answers[0][2], null);
 });
 
 test("live numeric feedback appears immediately without prematurely saving a partial answer", () => {
@@ -315,13 +318,13 @@ test("empty recognition restarts within the original deadline and can hear ten o
   }
 });
 
-test("empty recovery is bounded and does not extend the four-second timeout", () => {
+test("empty recovery is bounded and does not extend the five-second timeout", () => {
   const h = harness(); let restarts = 0; h.recognition.start = () => { restarts++; };
   h.startAudio(); h.clock(500);
   h.recognition.onend(); h.recognition.onend(); h.recognition.onend();
   assert.equal(restarts, 2); h.expire();
-  assert.equal(h.answers.length, 0); h.expire();
-  assert.equal(h.answers.length,1);assert.equal(h.answers[0][3],4000);
+  assert.equal(h.answers.length,1);assert.equal(h.answers[0][3],5000);
+  assert.ok(!h.statuses.some(s => /tap Mic|retry/.test(s)));
 });
 
 test("empty final transcript does not erase an already recognized number", () => {
@@ -342,7 +345,7 @@ test("speech boundaries do not stop recognition or truncate a completed number",
 
 test("deadline stop failure offers retry instead of hanging", () => {
   const h = harness(); h.recognition.stop = () => { throw new Error("already stopped"); };
-  h.startAudio(); h.expire();
+  h.startAudio(); h.recognition.onspeechstart(); h.expire();
   assert.equal(h.answers.length, 0); assert.match(h.statuses.at(-1), /No answer was scored/);
 });
 

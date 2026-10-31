@@ -2,7 +2,7 @@
 export const AUTOMATICITY_CONFIG = {
   automaticityTargetMs: 1500,
   verySlowThresholdMs: 3000,
-  attemptWindowMs: 4000, // Preserve the existing speech attempt window.
+  attemptWindowMs: 5000, // Maximum time to begin an answer after the question appears.
   activeTrainingPromptLimit: 10,
   wrongRetry: { minimumUnrelatedQuestions: 3, minimumElapsedMs: 15000 },
   verySlowCorrectRetry: { minimumUnrelatedQuestions: 4, minimumElapsedMs: 20000 },
