@@ -5,6 +5,7 @@ import type { FactCard } from "../lib/cards";
 import { getProgressSummary, type AutomaticProgress } from "../lib/automaticity";
 import { makeCards } from "../lib/cards";
 import { MasteryProgress } from "./mastery-progress";
+import { FactMasteryMap } from "./fact-mastery-map";
 import type { Operation } from "../lib/learning";
 import { buildProgressReport, factLabel, progressNarrative, reportLabels, reportOperations, type ReportSession, type ReportStatus, type ReportProgress } from "../lib/progress-report";
 
@@ -42,12 +43,15 @@ export function HistoryProgress({ name, sessions, progress, children, initialTab
         <div><dt>Correct-answer average</dt><dd>{report.averageMs === null ? "—" : `${(report.averageMs / 1000).toFixed(2)}s`}</dd></div>
       </dl>
       <section aria-labelledby={`${id}-facts`}>
+        <FactMasteryMap key={operation} report={report} onPractice={onPractice}/>
+        <details className="fact-details"><summary>Detailed fact history</summary>
         <div className="report-heading"><div><h3 id={`${id}-facts`}>Every fact, one step at a time</h3><p className="muted">All {report.total} {reportOperations[operation].toLowerCase()} facts, including those you haven’t tried.</p></div>
           <label>Show facts<select value={filter} onChange={e => setFilter(e.target.value as ReportStatus | "all")}><option value="all">All facts ({report.total})</option>{(Object.keys(reportLabels) as ReportStatus[]).map(status => <option key={status} value={status}>{reportLabels[status]} ({report.counts[status]})</option>)}</select></label></div>
         <p className="report-note">Mastered means verified on later spaced checks. Fast answers are within 1.5 seconds; slower correct answers still show learning. Recorded tries, accuracy, and averages use the sessions currently in History. Saved mastery and latest performance remain when history is deleted.</p>
         <div className="table-scroll"><table className="history-table report-table"><caption className="sr-only">{reportOperations[operation]} fact progress for {name}</caption><thead><tr><th scope="col">Fact</th><th scope="col">Status</th><th scope="col">Latest result</th><th scope="col">Recorded tries</th><th scope="col">Accuracy</th><th scope="col">Correct-answer average</th>{onPractice && <th scope="col"><span className="sr-only">Practice</span></th>}</tr></thead>
           <tbody>{rows.map(f => <tr key={f.card.id}><th scope="row">{factLabel(f.card)}</th><td><span className="fact-report-status" data-status={f.status}>{reportLabels[f.status]}</span></td><td>{f.latestMs === null ? "—" : `${f.latestCorrect ? "Correct" : "Wrong / assisted"} · ${(f.latestMs / 1000).toFixed(2)}s`}</td><td>{f.count}</td><td>{f.accuracy === null ? "—" : `${f.accuracy.toFixed(0)}%`}</td><td>{f.averageMs === null ? "—" : `${(f.averageMs / 1000).toFixed(2)}s`}</td>{onPractice && <td><button className="text-button" onClick={() => onPractice(f.card)}>Practice →</button></td>}</tr>)}</tbody></table></div>
         {rows.length === 0 && <p className="empty">No facts in this category yet.</p>}
+        </details>
       </section>
     </div>
   </section>;

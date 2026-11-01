@@ -19,6 +19,7 @@ import { MasteryProgress } from "./mastery-progress";
 import { MicrophoneCheck } from "./microphone-check";
 import { RecentlyDeleted } from "./recently-deleted";
 import { BrandLogo } from "./brand-logo";
+import { RoundHighlights } from "./round-highlights";
 import { StudentAvatar } from "./student-avatar";
 import { PracticeDialog } from "./practice-dialog";
 import { defaultPreferences, readPreferences, PREFERENCES_KEY, microphoneConfirmed } from "../lib/practice-preferences";
@@ -897,7 +898,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
           {!student && numberSpeechStatus !== "loading" && <SpeechTest key={numberSpeechActive ? "numbers" : localSpeechStatus === "ready" ? "local" : "browser"} local={localSpeechStatus === "ready"} numbers={numberSpeechActive} />}
         </section>
   );
-  const frameProps = { view, onNavigate: setView, onExit: () => setPhase("setup" as Phase), isAdmin, accountName, avatarStudentId: student?.id ?? (!cloudUser ? progressOwnerId : undefined), onPreferences: () => setComfortOpen(true) };
+  const frameProps = { avatarProgress: progressReady && automaticity?.learnerId === progressOwnerId ? automaticity : null, view, onNavigate: setView, onExit: () => setPhase("setup" as Phase), isAdmin, accountName, avatarStudentId: student?.id ?? (!cloudUser ? progressOwnerId : undefined), onPreferences: () => setComfortOpen(true) };
   const comfortDialog = comfortOpen && <PracticeDialog title="Make practice comfortable" onClose={() => setComfortOpen(false)}>
     <p>Correct answers move on automatically. After a wrong answer, choose Next question when you’re ready. Pause whenever you need a break.</p>
     {([["showTimes", "Show response times during practice"], ["successSound", "Short success sound"], ["motion", "Animated gumdrop celebrations"], ["celebrationSound", "Celebration music"]] as const).map(([key, label]) => <label className="check-row" key={key}><input type="checkbox" checked={preferences[key]} onChange={event => {
@@ -1009,6 +1010,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         <p className="eyebrow">Practice counts</p><h1>Nice work showing up.</h1>
         {sessionNotice && <p className="notice">{sessionNotice}</p>}
         <p className="muted">Your round is saved. Every practice is a step forward.</p>
+        {automaticity && <RoundHighlights progress={automaticity} sessionId={currentSession.id}/>}
+        <div className="round-reward-avatar"><StudentAvatar key={progressOwnerId} studentId={progressOwnerId} name={activeStudent?.name ?? localUserName ?? "Student"} progress={automaticity} editable/></div>
         <div className="stats">
           <Stat label="Correct answers" value={`${practiceMetrics(currentSession.attempts).correct} / ${practiceMetrics(currentSession.attempts).scored.length}`} />
           <Stat label="Questions" value={String(currentSession.attempts.length)} />
@@ -1050,7 +1053,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   </AppFrame>;
 }
 
-function AppFrame({ children, view, onNavigate, onExit, isAdmin = false, accountName, avatarStudentId, onPreferences }: { children: React.ReactNode; view: View; onNavigate: (view: View) => void; onExit: () => void; isAdmin?: boolean; accountName?: string; avatarStudentId?: string; onPreferences?: () => void }) {
+function AppFrame({ children, view, onNavigate, onExit, isAdmin = false, accountName, avatarStudentId, avatarProgress, onPreferences }: { children: React.ReactNode; view: View; onNavigate: (view: View) => void; onExit: () => void; isAdmin?: boolean; accountName?: string; avatarStudentId?: string; avatarProgress?: AutomaticProgress | null; onPreferences?: () => void }) {
   const profileAccess = useContext(ProfileContext);
   async function signOut() {
     if (profileAccess.switchPerson) { profileAccess.switchPerson(); return; }
@@ -1060,7 +1063,7 @@ function AppFrame({ children, view, onNavigate, onExit, isAdmin = false, account
   return <div className="app-shell redesign-shell">
     <a className="skip-link" href="#workspace">Skip to main content</a>
     <aside className="sidebar"><div className="sidebar-header"><Link href="/" aria-label="Auto Math Facts home" style={{textDecoration:"none",color:"inherit"}} onClick={event => { event.preventDefault(); onExit(); onNavigate("practice"); }}><BrandLogo/></Link>
-      <div className="sidebar-person">{avatarStudentId && <StudentAvatar studentId={avatarStudentId} name={accountName ?? "Student"} editable/>}{accountName && <CurrentUser name={accountName} role={profileAccess.student ? "My workspace" : isAdmin ? "Admin" : "Account owner"}/>}</div></div>
+      <div className="sidebar-person">{avatarStudentId && <StudentAvatar key={avatarStudentId} studentId={avatarStudentId} name={accountName ?? "Student"} progress={avatarProgress} editable/>}{accountName && <CurrentUser name={accountName} role={profileAccess.student ? "My workspace" : isAdmin ? "Admin" : "Account owner"}/>}</div></div>
       <div className="sidebar-navigation"><nav className="nav" aria-label="Main navigation">
         <button aria-current={view === "practice" ? "page" : undefined} onClick={() => { onExit(); onNavigate("practice"); }}>✦ Practice</button>
         <button aria-current={view === "progress" ? "page" : undefined} onClick={() => onNavigate("progress")}>▥ My progress</button>

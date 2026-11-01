@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { ThemeToggle } from "../components/theme-toggle";
 import "./globals.css";
 import "./redesign.css";
+import "./learning-rewards.css";
 
 export const metadata: Metadata = {
   title: "Auto Math Facts",

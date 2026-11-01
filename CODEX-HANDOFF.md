@@ -2,6 +2,16 @@
 
 Updated October 5, 2026. Read this before continuing work.
 
+### First three learning improvements (October 31, 2026)
+
+User narrowed the five-item proposal to only: per-fact mastery map, meaningful round summaries, and gumdrop cosmetic unlocks. Do not add daily-round recommendations or strategy help under this request. The map is in My progress / History's Progress report, with separate ordered facts for each operation, symbols plus colors, click-to-inspect details and the existing practice callback. Detailed fact history is now a disclosure below the map.
+
+Round summaries compare first answers against prior recorded events: newly explored facts, previously missed facts answered correctly, slow facts now within 1.50 seconds, and fast reliable later spaced checks. Retries, assisted answers, disputed recognition and unreliable timing cannot produce speed/recall rewards. No scheduler, mastery criteria, speech pipeline, timer, or practice limits changed.
+
+The six original gumdrops remain freely selectable. Five cosmetic rewards derive from saved automaticity data: 10 recorded answers (star cap), 10 answers on three different learner-local days (glasses), five distinct fast later recall checks (grin), 10 ever-verified ordered facts (background), and 10 answers on five different days (sparkles). Mistakes do not remove rewards; days need not be consecutive. Earned status follows synced learning data; selected outfits remain browser-local per student, matching the existing avatar storage. No schema migration required. Reward computation is memoized so normal UI updates do not repeatedly scan history.
+
+Validation: 116 relevant tests passed (10 new reward/map/summary tests plus report, redesign, scheduler and speech lifecycle regressions). ESLint has no errors (one pre-existing unused-variable warning in invitation tests); production build and TypeScript passed. Interactive isolated fixture verified real components: ordered fact selection/practice callback, wardrobe selection and persistence across reload, and dark/light narrow layouts. Fixture contains synthetic records only and is ignored under backups. Existing unrelated celebration changes remain uncommitted and excluded from this release.
+
 ### Thirty-day recovery for users and students (October 6; deployed)
 
 Deletes now archive profiles for 30 days instead of removing auth users/students or cascading history. Recently deleted appears in owner Family controls and Admin; owners restore only their own students and administrators can restore account owners. Restoring an account restores its active family; independently deleted students retain their original deadlines. Same IDs, history, number mappings and scheduler evidence survive restoration. Deleted accounts lose trusted devices, deleted students lose grants, and server guards exclude deleted profiles from selection/access. Reinvitations cannot reactivate deleted accounts. Local-only profiles also retain history for 30 days; expiry cleanup occurs on next app load.
