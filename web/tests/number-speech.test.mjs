@@ -11,7 +11,7 @@ vm.runInNewContext(compile("lib/number-parser.ts"), {exports: parser.exports});
 const onset = {exports:{}};
 vm.runInNewContext(compile("lib/speech-onset.ts"), {exports:onset.exports});
 
-async function harness({ pendingPermission = false, autoReveal = true, userAgent = "test browser" } = {}) {
+async function harness({ pendingPermission = false, autoReveal = true, userAgent = "test browser", platform = "", maxTouchPoints = 0, prime = false } = {}) {
   const events = [], buffers = [], outputs = [], timers = new Map();
   let decoder, capture, resolveStream, stops = 0, removals = 0, closed = 0, now = 1000;
   const contexts = [], listeners = new Map(), tracks = [];
@@ -44,7 +44,7 @@ async function harness({ pendingPermission = false, autoReveal = true, userAgent
     exports, require: name => name === "vosk-browser" ? {Model} : name === "./speech-onset" ? onset.exports : parser.exports,
     performance: {now: () => now},
     window: {setTimeout: fn => {const id=timers.size+1;timers.set(id,fn);return id;},clearTimeout:id=>timers.delete(id)},
-    navigator: {userAgent,mediaDevices:{getUserMedia: () => {requests++;return pendingPermission ? new Promise(resolve=>{resolveStream=resolve;}) : Promise.resolve(newStream());}}},
+    navigator: {userAgent,platform,maxTouchPoints,mediaDevices:{getUserMedia: () => {requests++;return pendingPermission ? new Promise(resolve=>{resolveStream=resolve;}) : Promise.resolve(newStream());}}},
     AudioContext: class {
       constructor(options) {this.sampleRate=options?.sampleRate??48000;contexts.push(this);}
       currentTime = 0.5; destination = {}; state = "suspended"; handlers = new Map(); resumes = 0;
@@ -70,6 +70,7 @@ async function harness({ pendingPermission = false, autoReveal = true, userAgent
   const originalRequire=context.require;
   context.require=name=>name==="./safari-number-audio"?safari.exports:originalRequire(name);
   vm.runInNewContext(compile("lib/number-speech.ts"),context);
+  if (prime) safari.exports.prepareSafariNumberAudio();
   await exports.prepareNumberSpeech();
   const recognition = new exports.NumberSpeechRecognition();
   recognition.onresult = event => outputs.push(event.results[0]);
@@ -216,9 +217,17 @@ test("worklet retains sample positions when flushing a partial final buffer", ()
 });
 
 const safariUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
+const iphoneChromeUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/153.0.0.0 Mobile/15E148 Safari/604.1";
 
-test("Safari reuses one microphone/context for 50 questions with fresh decoders and capture clocks", async () => {
-  const h=await harness({userAgent:safariUA,autoReveal:false});
+for (const device of [
+  {name:"Safari",userAgent:safariUA},
+  {name:"iPhone Chrome",userAgent:iphoneChromeUA,prime:true},
+  {name:"iPhone Edge",userAgent:iphoneChromeUA.replace("CriOS/", "EdgiOS/")},
+  {name:"iPhone Firefox",userAgent:iphoneChromeUA.replace("CriOS/", "FxiOS/")},
+  {name:"iPad Chrome",userAgent:iphoneChromeUA.replace("iPhone", "iPad")},
+  {name:"iPad desktop mode",userAgent:safariUA.replace("Version/18.6", "CriOS/153.0.0.0"),platform:"MacIntel",maxTouchPoints:5},
+]) test(`${device.name} reuses one microphone/context for 50 questions with fresh decoders and capture clocks`, async () => {
+  const h=await harness({...device,autoReveal:false});
   let recognition=h.recognition;
   for(let question=0;question<50;question++) {
     const results=[];recognition.onresult=event=>results.push(event);
@@ -230,7 +239,7 @@ test("Safari reuses one microphone/context for 50 questions with fresh decoders 
     h.capture.port.onmessage({data:{samples:new Float32Array(96000).fill(0.001),startFrame:firstFrame+1024}});
     const oldDecoder=h.decoder;
     recognition.stop();
-    assert.equal(h.stops,0,"Safari must retain mic between questions");
+    assert.equal(h.stops,0,"WebKit capture must retain mic between questions");
     h.capture.port.onmessage({data:{stopped:true}});
     oldDecoder.handlers.result({event:"result",result:{text:"two",result:[{word:"two",start:1.25,end:1.5}]}});
     assert.equal(results[0].speechStartedAt,shownAt+1250,"timing restarts at this question's reveal");
@@ -255,9 +264,9 @@ test("Chrome and Edge on Windows/Mac retain separate 16kHz capture for every ans
     "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/153.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0",
     "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0",
-    "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/153.0.0.0 Mobile/15E148 Safari/604.1",
+    "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/153.0.0.0 Mobile Safari/537.36",
   ]) {
-    const h=await harness({userAgent:ua});assert.equal(h.safari.isSafariBrowser(),false,ua);
+    const h=await harness({userAgent:ua,platform:"MacIntel",maxTouchPoints:5});assert.equal(h.safari.needsPersistentNumberAudio(),false,ua);
     h.safari.prepareSafariNumberAudio();
     h.recognition.abort();
     const next=await h.next();next.abort();h.safari.releaseSafariNumberAudio();
@@ -266,8 +275,9 @@ test("Chrome and Edge on Windows/Mac retain separate 16kHz capture for every ans
   }
 });
 
-test("Safari resumes a suspended session and replaces an ended microphone",async()=>{
-  const h=await harness({userAgent:safariUA});h.recognition.abort();
+for (const [name,userAgent] of [["Safari",safariUA],["iPhone Chrome",iphoneChromeUA]]) {
+test(`${name} resumes a suspended session and replaces an ended microphone`,async()=>{
+  const h=await harness({userAgent});h.recognition.abort();
   h.contexts[0].state="suspended";
   const next=await h.next();
   assert.equal(h.contexts[0].state,"running");assert.equal(h.requests,1);
@@ -277,9 +287,9 @@ test("Safari resumes a suspended session and replaces an ended microphone",async
   fresh.abort();h.safari.releaseSafariNumberAudio();assert.equal(h.closed,2);
 });
 
-test("Safari interruption reports a retry without scoring silence or retaining broken audio",async()=>{
+test(`${name} interruption reports a retry without scoring silence or retaining broken audio`,async()=>{
   for(const interruption of ["statechange","ended","mute"]) {
-    const h=await harness({userAgent:safariUA});const errors=[];
+    const h=await harness({userAgent});const errors=[];
     h.recognition.onerror=event=>errors.push(event.error);
     if(interruption==="statechange") {h.contexts[0].state="interrupted";h.contexts[0].emit(interruption);}
     else {h.tracks[0][interruption==="ended"?"readyState":"muted"]=interruption==="ended"?"ended":true;h.tracks[0].emit(interruption);}
@@ -290,18 +300,19 @@ test("Safari interruption reports a retry without scoring silence or retaining b
   }
 });
 
-test("Safari cancelled permission and stalled startup are released, including late streams",async()=>{
-  const pending=await harness({userAgent:safariUA,pendingPermission:true});
+test(`${name} cancelled permission and stalled startup are released, including late streams`,async()=>{
+  const pending=await harness({userAgent,pendingPermission:true});
   pending.recognition.abort();await pending.allowPermission();
   assert.equal(pending.stops,1);assert.equal(pending.closed,1);assert.equal(pending.decoder,undefined);
-  const stalled=await harness({userAgent:safariUA,autoReveal:false});
+  const stalled=await harness({userAgent,autoReveal:false});
   stalled.recognition.abort();assert.equal(stalled.stops,1);assert.equal(stalled.closed,1);
   const next=await stalled.next();assert.equal(stalled.requests,2);next.abort();
 });
 
-test("Safari page exit releases capture even between questions and permits a fresh session",async()=>{
-  const h=await harness({userAgent:safariUA});h.recognition.abort();
+test(`${name} page exit releases capture even between questions and permits a fresh session`,async()=>{
+  const h=await harness({userAgent});h.recognition.abort();
   assert.equal(h.stops,0);h.pagehide();assert.equal(h.stops,1);assert.equal(h.closed,1);
   h.pagehide();assert.equal(h.closed,1);
   const next=await h.next();assert.equal(h.requests,2);next.abort();h.safari.releaseSafariNumberAudio();
 });
+}

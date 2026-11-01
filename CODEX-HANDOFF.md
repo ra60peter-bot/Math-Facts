@@ -2,6 +2,14 @@
 
 Updated October 5, 2026. Read this before continuing work.
 
+### iPhone Chrome microphone continuity (October 31, 2026)
+
+The Safari microphone workaround incorrectly excluded CriOS/iOS Chrome and other iOS browser brands, recreating/stopping audio on every answer as if these were desktop Chromium. Added needsPersistentNumberAudio to cover Safari and iOS WebKit (including iPad desktop mode), preserving desktop/Android Chromium's existing per-answer 16kHz path. Start/Repeat/Resume/Mic priming, interruption handling and retained capture now use the same predicate; each question still gets a fresh decoder and capture timing origin. Existing pause/end/pagehide cleanup remains. Number parser, scoring and five-second answer deadline are unchanged.
+
+Also fixed microphone-check ownership: after a successful check releases audio, its later unmount no longer calls the global release again and closes a newly primed practice session. Leaving during loading/listening and failed checks still release their own capture. Interruption messages now say browser instead of Safari.
+
+Validation: the new iPhone Chrome continuity regression failed before the fix, then passed. 86 automated checks cover 50-question Safari/iPhone Chrome/Edge/Firefox/iPad runs, permission cancellation, suspension, ended/muted tracks, cleanup, timing, check-to-round handoff, desktop capture preservation and existing speech lifecycle. Production build and TypeScript passed. These are mocked platform lifecycle tests, not a physical iPhone microphone test. Keep the separate unfinished celebration edits uncommitted.
+
 ### First three learning improvements (October 31, 2026)
 
 User narrowed the five-item proposal to only: per-fact mastery map, meaningful round summaries, and gumdrop cosmetic unlocks. Do not add daily-round recommendations or strategy help under this request. The map is in My progress / History's Progress report, with separate ordered facts for each operation, symbols plus colors, click-to-inspect details and the existing practice callback. Detailed fact history is now a disclosure below the map.

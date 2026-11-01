@@ -23,7 +23,7 @@ let activeAttempt: AttemptHandle | null = null;
 export const prepareVoice = prepareNumberSpeech;
 
 // Call synchronously from Start / Repeat / Retry / microphone-test clicks.
-// Chromium deliberately keeps the production engine's existing audio setup.
+// Desktop/Android Chromium keeps the production engine's existing audio setup.
 export function unlockVoice(): void {
   prepareSafariNumberAudio();
 }
@@ -127,7 +127,7 @@ export function startVoiceAttempt(options: VoiceAttemptOptions): AttemptHandle {
     const messages: Record<string, string> = {
       "not-allowed": "Microphone access is blocked. Allow the microphone for this site, then retry. Nothing was scored.",
       "audio-capture": "The microphone could not open. Check your selected microphone, then retry. Nothing was scored.",
-      "audio-interrupted": "Safari interrupted the microphone. Retry to reconnect it. Nothing was scored.",
+      "audio-interrupted": "The browser interrupted the microphone. Retry to reconnect it. Nothing was scored.",
       "number-decoder": "Number recognition stopped. Please retry. Nothing was scored.",
     };
     fail(messages[event.error] ?? "The microphone stopped. Please retry. Nothing was scored.");

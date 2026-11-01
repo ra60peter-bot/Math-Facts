@@ -2,7 +2,7 @@ import type { Model, KaldiRecognizer } from "vosk-browser";
 import type { BrowserSpeechRecognition } from "./browser-speech";
 import { numberToPhrases } from "./number-parser";
 import { SpeechOnset } from "./speech-onset";
-import { acquireSafariNumberAudio, isSafariBrowser, releaseSafariNumberAudio } from "./safari-number-audio";
+import { acquireSafariNumberAudio, needsPersistentNumberAudio, releaseSafariNumberAudio } from "./safari-number-audio";
 
 export const NUMBER_MODEL_URL = "/models/english-numbers-0.15.tar.gz";
 // Include every number, including wrong answers, and an unknown-word path.
@@ -70,7 +70,7 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
   private onset = new SpeechOnset();
   private finalRequested = false;
   private flushTimer: number | undefined;
-  private readonly safari = isSafariBrowser();
+  private readonly persistentAudio = needsPersistentNumberAudio();
   private captureStarted = false;
   private detachAudioEvents: (() => void) | null = null;
 
@@ -93,7 +93,7 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
     try {
       let context: AudioContext;
       let stream: MediaStream;
-      if (this.safari) {
+      if (this.persistentAudio) {
         ({ context, stream } = await acquireSafariNumberAudio());
         if (this.state !== "starting") return;
         this.context = context;
@@ -109,7 +109,7 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
         if (this.state !== "starting") { stream.getTracks().forEach((track) => track.stop()); return; }
       }
       this.stream = stream;
-      if (this.safari) {
+      if (this.persistentAudio) {
         const interrupted = () => {
           if ((this.state === "recording" || this.state === "starting") &&
             (context.state !== "running" || stream.getTracks().some(track => track.readyState === "ended" || track.muted))) this.fail("audio-interrupted");
@@ -140,7 +140,7 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
         if (this.state === "draining") { this.cleanup(); this.onend?.(); }
       });
       decoder.on("error", () => {
-        if (this.safari && this.decoder !== decoder) return;
+        if (this.persistentAudio && this.decoder !== decoder) return;
         this.fail("number-decoder");
       });
       this.source = context.createMediaStreamSource(stream);
@@ -195,7 +195,7 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
   stop() {
     if (this.state !== "recording") { if (this.state === "starting") { this.cleanup(); this.onend?.(); } return; }
     this.state = "draining";
-    if (!this.safari) this.stream?.getTracks().forEach((track) => track.stop());
+    if (!this.persistentAudio) this.stream?.getTracks().forEach((track) => track.stop());
     this.capture?.port.postMessage("stop");
     this.flushTimer = window.setTimeout(() => this.requestFinal(), 250);
   }
@@ -208,11 +208,11 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
   abort() {
     const stalled = !this.captureStarted && this.state !== "ended";
     this.cleanup();
-    if (this.safari && stalled) releaseSafariNumberAudio();
+    if (this.persistentAudio && stalled) releaseSafariNumberAudio();
   }
   private fail(error: string) {
     this.cleanup();
-    if (this.safari) releaseSafariNumberAudio();
+    if (this.persistentAudio) releaseSafariNumberAudio();
     this.onerror?.({ error });
     this.onend?.();
   }
@@ -221,7 +221,7 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
     window.clearTimeout(this.flushTimer);
     this.detachAudioEvents?.();
     this.detachAudioEvents = null;
-    if (!this.safari) this.stream?.getTracks().forEach((track) => track.stop());
+    if (!this.persistentAudio) this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     if (this.capture) { this.capture.port.onmessage = null; this.capture.disconnect(); this.capture.port.close(); }
     this.source?.disconnect();
@@ -229,7 +229,7 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
     this.source = null;
     this.decoder?.remove();
     this.decoder = null;
-    if (this.context && !this.safari) void this.context.close().catch(() => {});
+    if (this.context && !this.persistentAudio) void this.context.close().catch(() => {});
     this.context = null;
   }
 }
