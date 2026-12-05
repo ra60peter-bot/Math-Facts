@@ -1,5 +1,6 @@
-// Used only when the recognizer aligns a word to the beginning of the entire
-// recording. Keep short energy windows, not audio, and never gate recognition.
+// Verify every word alignment against captured sound. Decoder boundaries can
+// include leading silence even when they are nonzero. Keep only 10ms energy
+// windows, never recordings, and never gate the audio sent to recognition.
 export class SpeechOnset {
   private frames: number[] = [];
   private sum = 0;
@@ -18,31 +19,32 @@ export class SpeechOnset {
     }
   }
 
-  // Resolve the first word inside its own acoustic span. A short startup
-  // click is not a sustained word; trailing words cannot supply its onset.
+  // The first audible consonant stops the clock, not the louder vowel or the
+  // final transcript. Confirm sustained sound, then backdate to its first
+  // frame. A little look-behind includes consonants preceding model alignment.
   resolve(start: number, end: number): number | undefined {
-    if (start >= 0.05) return start;
-    if (!Number.isFinite(end) || end <= start) return undefined;
+    if (!Number.isFinite(start) || start < 0 || !Number.isFinite(end) || end <= start) return undefined;
+    if (end > (this.frames.length + 1) / 100) return undefined;
     const frames = this.frames.slice(0, Math.ceil(end * 100));
     if (frames.length < 8) return undefined;
     const sorted = [...frames].sort((a, b) => a - b);
     const floor = sorted[Math.floor(sorted.length * 0.2)];
     const peak = sorted[Math.floor(sorted.length * 0.95)];
     if (peak <= floor * 2 || peak < 0.00001) return undefined;
-    const threshold = Math.max(floor * 3, peak * 0.08, 0.00001);
+    const threshold = Math.max(floor * 3, peak * 0.02, 0.00001);
     let runStart = -1, active = 0, gap = 0;
     const candidates: number[] = [];
     const finishRun = () => {
-      if (active >= 3 && runStart >= 5) candidates.push(runStart / 100);
+      if (active >= 3 && runStart >= 0) candidates.push(runStart / 100);
       runStart = -1; active = 0; gap = 0;
     };
-    for (let index = 0; index < frames.length; index++) {
+    for (let index = Math.max(0, Math.floor((start - 0.12) * 100)); index < frames.length; index++) {
       if (frames[index] > threshold) {
         if (runStart < 0) runStart = index;
         active++; gap = 0;
       } else if (runStart >= 0 && ++gap > 4) finishRun();
     }
     finishRun();
-    return candidates.at(-1);
+    return candidates[0];
   }
 }

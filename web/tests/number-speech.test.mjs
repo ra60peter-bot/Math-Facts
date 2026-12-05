@@ -133,7 +133,10 @@ test("startup noise never fires speech onset; word times use captured frames rat
   h.recognition.onresult=event=>resultEvents.push(event);
   assert.equal(h.decoder.words,true);
   // Decoder sample zero is the first sample after question reveal (1000ms).
-  h.capture.port.onmessage({data:{samples:new Float32Array([0.1,0.2]),startFrame:9024}});
+  const samples = new Float32Array(38400).fill(.001);
+  samples.fill(.2, 1600, 1760); // isolated startup click
+  samples.fill(.08, 27200); // speech at 1.7s
+  h.capture.port.onmessage({data:{samples,startFrame:9024}});
   assert.equal(speechEvents,0);
   h.decoder.handlers.partialresult({event:"partialresult",result:{partial:"twenty"}});
   assert.equal(resultEvents[0].speechStartedAt,undefined);
@@ -158,6 +161,9 @@ test("actual capture starts readiness and pre-reveal samples never enter the dec
   h.clock(3064);
   h.capture.port.onmessage({data:{samples:new Float32Array(1024).fill(0.1),startFrame:161024}});
   assert.equal(h.buffers[0].length,704); // first 20ms precede reveal
+  const remaining = new Float32Array(24000).fill(.001);
+  remaining.fill(.08, 20096); // 1.3s after reveal, including preceding 704 samples
+  h.capture.port.onmessage({data:{samples:remaining,startFrame:162048}});
   h.decoder.handlers.result({event:"result",result:{text:"one thirty two",result:[{word:"one",start:1.3,end:1.5}]}});
   assert.equal(resultEvents[0].speechStartedAt,4320);
   h.recognition.abort();
@@ -202,6 +208,21 @@ test("ambiguous zero-aligned background noise has no fabricated acoustic timesta
   h.capture.port.onmessage({data:{samples:new Float32Array(32000).fill(0.01),startFrame:9024}});
   h.decoder.handlers.result({event:"result",result:{text:"one oh eight",result:[{word:"one",start:0,end:1.5}]}});
   assert.equal(result.speechStartedAt,undefined);
+  h.recognition.abort();
+});
+
+test("an early nonzero decoder estimate is corrected using the actual captured onset", async () => {
+  const h = await harness(); let result;
+  h.recognition.onresult = event => { result = event; };
+  const samples = new Float32Array(32000).fill(.001);
+  samples.fill(.05, 19200, 25600); // quiet for 1.2 seconds after reveal
+  h.clock(4500); // slow transcript delivery must not change the answer time
+  h.capture.port.onmessage({data:{samples,startFrame:9024}});
+  h.decoder.handlers.result({event:"result",result:{text:"twenty eight",result:[
+    {word:"twenty",start:.12,end:1.6},{word:"eight",start:1.6,end:2}
+  ]}});
+  assert.equal(result.speechStartedAt - 1000, 1200);
+  assert.equal(result.results[0][0].transcript, "twenty eight");
   h.recognition.abort();
 });
 
@@ -257,7 +278,9 @@ for (const device of [
     h.contexts[0].currentTime = (firstFrame + 1024) / h.contexts[0].sampleRate;
     recognition.onaudiostart=()=>recognition.beginAnswerWindow(shownAt);
     h.capture.port.onmessage({data:{samples:new Float32Array(1024),startFrame:firstFrame}});
-    h.capture.port.onmessage({data:{samples:new Float32Array(96000).fill(0.001),startFrame:firstFrame+1024}});
+    const samples = new Float32Array(96000).fill(.001);
+    samples.fill(.08, 60000, 72000); // real speech at 1.25s in 48kHz capture
+    h.capture.port.onmessage({data:{samples,startFrame:firstFrame+1024}});
     const oldDecoder=h.decoder;
     recognition.stop();
     assert.equal(h.stops,0,"WebKit capture must retain mic between questions");
