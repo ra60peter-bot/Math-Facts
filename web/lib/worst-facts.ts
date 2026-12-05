@@ -4,7 +4,7 @@ import type { Operation } from "./learning";
 import type { ReportAttempt, ReportSession } from "./progress-report";
 import { hasComparableTime, isScoredAttempt } from "./practice-metrics";
 
-export const WORST_FACT_OPTIONS = [10, 15, 20, 30, 40, 50] as const;
+export const WORST_FACT_OPTIONS = [10, 15, 20, 30] as const;
 const RECENT_ATTEMPTS = 10;
 const RECENCY_WEIGHT = 0.8;
 export type RankedFact = { card: FactCard; errorRate: number; correctMs: number | null; attempts: number; lastAt: number };
