@@ -47,7 +47,7 @@ async function harness({ pendingPermission = false, autoReveal = true, userAgent
     navigator: {userAgent,platform,maxTouchPoints,mediaDevices:{getUserMedia: () => {requests++;return pendingPermission ? new Promise(resolve=>{resolveStream=resolve;}) : Promise.resolve(newStream());}}},
     AudioContext: class {
       constructor(options) {this.sampleRate=options?.sampleRate??48000;contexts.push(this);}
-      currentTime = 0.5; destination = {}; state = "suspended"; handlers = new Map(); resumes = 0;
+      currentTime = 9024 / 16000; destination = {}; state = "suspended"; handlers = new Map(); resumes = 0;
       audioWorklet = {addModule: async () => {modules++;}};
       resume() {this.resumes++;this.state="running";return Promise.resolve();}
       close() {this.state="closed";closed++;return Promise.resolve();}
@@ -151,6 +151,7 @@ test("actual capture starts readiness and pre-reveal samples never enter the dec
   assert.equal(ready,0);
   // Audio clock has advanced several seconds before the first mic buffer.
   h.clock(3000);
+  h.contexts[0].currentTime = 161024 / h.contexts[0].sampleRate;
   h.capture.port.onmessage({data:{samples:new Float32Array(1024).fill(0.1),startFrame:160000}});
   assert.equal(ready,1);assert.equal(h.buffers.length,0);
   h.recognition.beginAnswerWindow(3020);
@@ -159,6 +160,25 @@ test("actual capture starts readiness and pre-reveal samples never enter the dec
   assert.equal(h.buffers[0].length,704); // first 20ms precede reveal
   h.decoder.handlers.result({event:"result",result:{text:"one thirty two",result:[{word:"one",start:1.3,end:1.5}]}});
   assert.equal(resultEvents[0].speechStartedAt,4320);
+  h.recognition.abort();
+});
+
+test("queued first audio during loading cannot shift word timing or admit pre-question audio",async()=>{
+  const h=await harness({autoReveal:false});const results=[];
+  h.recognition.onresult=event=>results.push(event);
+  // This buffer ended at wall time 1000ms, but loading delayed delivery by 1s.
+  // The live audio clock has continued advancing throughout that delay.
+  h.clock(2000);h.contexts[0].currentTime=1.564;
+  h.capture.port.onmessage({data:{samples:new Float32Array(1024),startFrame:8000}});
+  h.recognition.beginAnswerWindow(2020);
+  const samples=new Float32Array(32000);
+  samples.fill(.1,24320); // real speech starts at 2520ms: 500ms after reveal
+  h.clock(3500);h.contexts[0].currentTime=3.064;
+  h.capture.port.onmessage({data:{samples,startFrame:9024}});
+  assert.equal(h.buffers[0].length,15680,"trim all audio captured before reveal, including queued samples");
+  const wordStart=h.buffers[0].findIndex(value=>value>.05)/16000;
+  h.decoder.handlers.result({event:"result",result:{text:"ten",result:[{word:"ten",start:wordStart,end:wordStart+.3}]}});
+  assert.equal(results[0].speechStartedAt-2020,500);
   h.recognition.abort();
 });
 
@@ -234,6 +254,7 @@ for (const device of [
     const shownAt=1000+question*7000;
     const firstFrame=question*500000;
     h.clock(shownAt);
+    h.contexts[0].currentTime = (firstFrame + 1024) / h.contexts[0].sampleRate;
     recognition.onaudiostart=()=>recognition.beginAnswerWindow(shownAt);
     h.capture.port.onmessage({data:{samples:new Float32Array(1024),startFrame:firstFrame}});
     h.capture.port.onmessage({data:{samples:new Float32Array(96000).fill(0.001),startFrame:firstFrame+1024}});

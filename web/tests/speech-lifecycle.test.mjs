@@ -91,6 +91,31 @@ test("startup delay does not consume the five-second answer window", () => {
   h.clock(2000); h.result("six"); h.expire(); assert.equal(h.answers[0][3], 200);
 });
 
+test("slow first-question history saving finishes before reveal and cannot inflate response time", () => {
+  const h = harness();
+  h.clock(1800);
+  h.context.recordPresentationRef.current = () => {
+    assert.equal(h.questionReady.at(-1), false, "question stays hidden while saving");
+    h.clock(3100); // large history/localStorage blocks for 1.3 seconds
+  };
+  h.startAudio();
+  assert.equal(h.context.questionStartRef.current,3100);
+  h.clock(3850);h.recognition.onspeechstart();h.result("twenty eight",true);
+  assert.equal(h.answers[0][3],750);
+});
+
+test("a delayed first paint gets a full five-second window after preparation", () => {
+  const h=harness();let reveal;
+  h.context.window.requestAnimationFrame=fn=>{reveal=fn;};
+  h.context.recordPresentationRef.current=()=>h.clock(4200);
+  h.clock(2000);h.startAudio();
+  h.advance(6000); // waiting for a frame must not trigger the startup watchdog
+  assert.equal(h.answers.length,0);
+  assert.equal(h.context.recognitionRef.current,h.recognition);
+  reveal();h.advance(10999);assert.equal(h.answers.length,0);
+  h.advance(11000);assert.equal(h.answers[0][3],5000);
+});
+
 test("question timer begins in the reveal frame, and cancelled frames cannot reveal a stale question", () => {
   const h = harness(); let reveal;
   h.context.window.requestAnimationFrame = fn => { reveal = fn; };

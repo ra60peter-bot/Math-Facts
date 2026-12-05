@@ -146,15 +146,16 @@ export class NumberSpeechRecognition implements BrowserSpeechRecognition {
       this.source = context.createMediaStreamSource(stream);
       const capture = new AudioWorkletNode(context, "number-capture");
       this.capture = capture;
-      // Calibrate only once actual mic samples arrive. AudioContext startup
-      // can advance/suspend its clock before a microphone supplies samples.
+      // Calibrate once capture is running, using the LIVE audio clock. The
+      // first worklet message may have sat in the main-thread queue during
+      // startup; treating its delivery as capture time shifts every word.
       let audioClockOrigin: number | null = null;
       capture.port.onmessage = ({ data }: MessageEvent<{ samples?: Float32Array; startFrame?: number; stopped?: boolean }>) => {
         if (this.state !== "recording" && this.state !== "draining") return;
         if (data.samples && data.startFrame !== undefined) {
           if (audioClockOrigin === null) {
             this.captureStarted = true;
-            audioClockOrigin = performance.now() - (data.startFrame + data.samples.length) / context.sampleRate * 1000;
+            audioClockOrigin = performance.now() - context.currentTime * 1000;
             this.onaudiostart?.();
           }
           if (this.answerWindowStart !== null) {

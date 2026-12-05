@@ -56,8 +56,8 @@ export async function loadCloudProgress(client: SupabaseClient, studentId: strin
   }
   const [{ data: stateRows, error: stateError }, { data: sessionRows, error: sessionError }, { data: attemptRows, error: attemptError }, { data: student, error: schedulerError }] = await Promise.all([
     client.from("card_states").select("*").eq("student_id", studentId),
-    client.from("practice_sessions").select("*").eq("student_id", studentId).order("ended_at", { ascending: false }),
-    client.from("attempts").select("*").eq("student_id", studentId),
+    readAllPages((from, to) => client.from("practice_sessions").select("*").eq("student_id", studentId).order("ended_at", { ascending: false }).order("id").range(from, to)),
+    readAllPages((from, to) => client.from("attempts").select("*").eq("student_id", studentId).order("created_at").order("id").range(from, to)),
     client.from("students").select("automaticity").eq("id", studentId).single(),
   ]);
   if (stateError || sessionError || attemptError || schedulerError) throw new Error("Progress could not be loaded. Check your connection before practicing on another device.");
@@ -91,6 +91,19 @@ export async function loadCloudProgress(client: SupabaseClient, studentId: strin
     attemptsBySession.set(row.session_id, attempts);
   }
   return { states, automaticity: student?.automaticity ?? null, sessions: (sessionRows ?? []).map((row) => ({ id: row.id, operation: row.operation, startedAt: row.started_at, endedAt: row.ended_at, attempts: attemptsBySession.get(row.id) ?? [] })) };
+}
+
+// Supabase caps a single response. Ranking must include recent answers even for
+// students with thousands of historical attempts, not just the first page.
+async function readAllPages<T>(read: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>) {
+  const data: T[] = [];
+  const pageSize = 500;
+  for (let from = 0; ; from += pageSize) {
+    const page = await read(from, from + pageSize - 1);
+    if (page.error) return { data: null, error: page.error };
+    data.push(...(page.data ?? []));
+    if (!page.data || page.data.length < pageSize) return { data, error: null };
+  }
 }
 
 export function syncCloudProgress(client: SupabaseClient, studentId: string, accountId: string, progress: CloudProgress) {

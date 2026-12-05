@@ -69,7 +69,8 @@ test("cloud progress round-trips scheduler snapshot and original attempt audit",
     update:data=>({eq:async()=>{automaticity=JSON.parse(JSON.stringify(data.automaticity));return {error:null};}}),
     select:()=>({eq:()=>({
       then:resolve=>resolve({data:rows[table],error:null}),
-      order:async()=>({data:rows[table],error:null}),
+      order() {return this;},
+      range:async(from,to)=>({data:rows[table].slice(from,to+1),error:null}),
       single:async()=>({data:{automaticity},error:null}),
     })}),
   })};
@@ -82,4 +83,29 @@ test("cloud progress round-trips scheduler snapshot and original attempt audit",
   assert.equal(JSON.stringify(loaded.sessions[0].attempts[0].audit),JSON.stringify(audit));
   assert.equal(loaded.sessions[0].attempts[0].answerCorrect,false);
   assert.equal(loaded.sessions[0].attempts[0].heard,"fifty four");
+});
+
+test("student history is paginated beyond 1000 answers and later page failures cannot silently rank partial history",async()=>{
+  const cloud=compile("lib/cloud-progress.ts",{});
+  const records=Array.from({length:1205},(_,index)=>({id:String(index),session_id:'session',fact:'7 × 8',operation:'mul',is_correct:true,response_ms:900,created_at:new Date(index*1000).toISOString()}));
+  const requested=[];let fail=false;
+  const client={from:table=>({select:()=>({eq:(column,id)=>{
+    assert.equal(id,'student');
+    return {
+      order(){return this;},
+      range:async(from,to)=>{
+        requested.push({table,from,to});
+        const data=table==='attempts'?records:[{id:'session',operation:'mul'}];
+        return fail&&table==='attempts'&&from===1000?{data:null,error:new Error('page failed')}:{data:data.slice(from,to+1),error:null};
+      },
+      single:async()=>({data:{automaticity:null},error:null}),
+      then:resolve=>resolve({data:[],error:null}),
+    };
+  }})})};
+  const loaded=await cloud.loadCloudProgress(client,'student');
+  assert.equal(loaded.sessions[0].attempts.length,1205);
+  assert.equal(loaded.sessions[0].attempts.at(-1).id,'1204');
+  assert.deepEqual(requested.filter(r=>r.table==='attempts').map(r=>r.from),[0,500,1000]);
+  fail=true;
+  await assert.rejects(()=>cloud.loadCloudProgress(client,'student'),/Progress could not be loaded/);
 });

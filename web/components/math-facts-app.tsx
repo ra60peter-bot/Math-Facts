@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, Fragment, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { FormEvent, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { flushSync } from "react-dom";
 import type { User } from "@supabase/supabase-js";
@@ -24,6 +24,7 @@ import { StudentAvatar } from "./student-avatar";
 import { PracticeDialog } from "./practice-dialog";
 import { defaultPreferences, readPreferences, PREFERENCES_KEY, microphoneConfirmed } from "../lib/practice-preferences";
 import { hasComparableTime, practiceMetrics } from "../lib/practice-metrics";
+import { rankWorstFacts, WORST_FACT_OPTIONS } from "../lib/worst-facts";
 import { CurrentUser } from "./current-user";
 import { HistoryProgress } from "./history-progress";
 import { SessionCelebration } from "./session-celebration";
@@ -254,6 +255,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const dismissCelebration = useCallback(() => setCelebrating(null), []);
   const [operation, setOperation] = useState<Operation>("add");
   const [questionCount, setQuestionCount] = useState(50);
+  const [worstFactCounts, setWorstFactCounts] = useState<Record<Operation, number | null>>({ add: null, sub: null, mul: null });
   const [selectedFacts, setSelectedFacts] = useState<Record<Operation, Set<string>>>(() => ({
     add: new Set(makeCards("add").map((card) => card.id)),
     sub: new Set(makeCards("sub").map((card) => card.id)),
@@ -269,6 +271,11 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const recordInvalidRef = useRef<(reason: string) => void>(() => undefined);
   const [, setStates] = useState<Record<string, CardState>>({});
   const [sessions, setSessions] = useState<SavedSession[]>([]);
+  const rankedFacts = useMemo(() => phase === "setup" || phase === "mic-check"
+    ? rankWorstFacts(operation, sessions, automaticity) : [], [phase, operation, sessions, automaticity]);
+  const worstFactCount = worstFactCounts[operation];
+  const practiceFactIds = worstFactCount === null ? selectedFacts[operation]
+    : new Set(rankedFacts.slice(0, worstFactCount).map(item => item.card.id));
   const [current, setCurrent] = useState<FactCard | null>(null);
   const [progress, setProgress] = useState(0);
   const [heard, setHeard] = useState("");
@@ -349,6 +356,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   useEffect(() => { void loadStudents(); }, [loadStudents]);
 
   const selectStudent = (studentId: string) => {
+    if (studentId !== selectedStudentId) setProgressReady(false);
+    setWorstFactCounts({ add: null, sub: null, mul: null });
     setSelectedStudentId(studentId);
     if (cloudUser) localStorage.setItem(`${ACTIVE_STUDENT_KEY}:${cloudUser.id}`, studentId);
     setPhase("setup");
@@ -665,6 +674,10 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     recognition.onaudiostart = () => {
       if (!isActive() || ready || revealScheduled) return;
       revealScheduled = true;
+      if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
+      // Snapshotting and persisting a long history can block the main thread.
+      // Finish it while the question is still hidden, before the reveal frame.
+      recordPresentationRef.current();
       log("Audio capture started; waiting for question display frame");
       window.requestAnimationFrame(() => {
         if (!isActive() || ready) return;
@@ -673,7 +686,6 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         flushSync(() => setQuestionReady(true));
         questionStartRef.current = performance.now();
         recognition.beginAnswerWindow?.(questionStartRef.current);
-        recordPresentationRef.current();
         ready = true;
         log("Question revealed; five-second timer started");
         if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
@@ -800,7 +812,10 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
 
   const startPractice = (checked = false) => {
     if (!speechSupported || numberSpeechStatus === "loading" || !progressReady || !automaticityRef.current) return;
-    const cards = makeCards(operation).filter(card => selectedFacts[operation].has(card.id));
+    // Repeat preserves the completed round's exact facts. A new targeted round
+    // recomputes the weakest facts using the student's latest saved results.
+    const chosenIds = phase === "results" ? selectedFacts[operation] : practiceFactIds;
+    const cards = makeCards(operation).filter(card => chosenIds.has(card.id));
     if (!cards.length) return;
     if (!checked && !microphonePassedRef.current && !microphoneConfirmed()) { setPhase("mic-check"); return; }
     if (preferences.celebrationSound) prepareCelebrationAudio();
@@ -865,7 +880,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   };
 
   const allCards = makeCards(operation);
-  const selectedCount = allCards.filter((card) => selectedFacts[operation].has(card.id)).length;
+  const selectedCount = allCards.filter((card) => (phase === "results" ? selectedFacts[operation] : practiceFactIds).has(card.id)).length;
 
   const subjectSummary = automaticity ? getProgressSummary(automaticity, allCards) : null;
   const currentSession = phase === "results" ? sessions[0] : null;
@@ -952,7 +967,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
               </select>}
         </label>
       </div>}
-      {!historyReady ? <p className="notice" role="status">{syncMessage || (selectedStudentId ? "Loading this student’s history and progress…" : "Add a student to see their history and progress.")}</p> : <HistoryProgress initialTab={view === "progress" ? "report" : "sessions"} onPractice={!cloudUser && historyLocalUserId !== progressOwnerId ? undefined : card => { setOperation(card.operation); setSelectedFacts(current => ({ ...current, [card.operation]: new Set([card.id]) })); setPhase("setup"); setView("practice"); }} key={`${view}:${cloudUser ? selectedStudentId : historyLocalUserId}`} name={cloudUser ? activeStudent?.name ?? "Student" : historyStudent?.name ?? "Learner"} sessions={historySessions} progress={cloudUser ? automaticity : localHistory?.automaticity}>
+      {!historyReady ? <p className="notice" role="status">{syncMessage || (selectedStudentId ? "Loading this student’s history and progress…" : "Add a student to see their history and progress.")}</p> : <HistoryProgress initialTab={view === "progress" ? "report" : "sessions"} onPractice={!cloudUser && historyLocalUserId !== progressOwnerId ? undefined : card => { setOperation(card.operation); setWorstFactCounts(current => ({ ...current, [card.operation]: null })); setSelectedFacts(current => ({ ...current, [card.operation]: new Set([card.id]) })); setPhase("setup"); setView("practice"); }} key={`${view}:${cloudUser ? selectedStudentId : historyLocalUserId}`} name={cloudUser ? activeStudent?.name ?? "Student" : historyStudent?.name ?? "Learner"} sessions={historySessions} progress={cloudUser ? automaticity : localHistory?.automaticity}>
       <SessionHistory sessions={historySessions} detailedDates onDelete={student ? undefined : async (sessionId) => {
         const ownerId = cloudUser ? selectedStudentId : historyLocalUserId;
         if (cloudUser) {
@@ -1038,13 +1053,19 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         {automaticity?.session && automaticity.session.status !== "ended" && <p className="notice">An unfinished round has {automaticity.session.gradedCount} completed answers. Resume keeps its original facts and question count. <button className="button secondary" onClick={() => finishSession("Unfinished round saved.")}>End saved round</button></p>}
         <section className="practice-builder">
           <div className="round-plan"><p className="eyebrow">Your next round</p><h2>{operationLabel(operation)}</h2><p className="muted">Build quick recall.<br/>Choose any facts, any time.</p>
+            <label>Practice my worst facts<select value={worstFactCount ?? "manual"} aria-describedby="worst-facts-help" disabled={!progressReady || Boolean(automaticity?.session && automaticity.session.status !== "ended")} onChange={event => setWorstFactCounts(current => ({ ...current, [operation]: event.target.value === "manual" ? null : Number(event.target.value) }))}>
+              <option value="manual">Choose facts myself</option>
+              {WORST_FACT_OPTIONS.map(count => <option key={count} value={count} disabled={!rankedFacts.length}>My worst {count} facts</option>)}
+            </select></label>
+            <p className="fine-print" id="worst-facts-help">{!progressReady ? "Loading your history…" : !rankedFacts.length ? "Practice some facts first to discover which need the most work." : worstFactCount === null ? "Use your history to focus on mistakes, then slower correct answers." : `${Math.min(worstFactCount, rankedFacts.length)} ${operationLabel(operation).toLowerCase()} facts chosen from your history.${rankedFacts.length < worstFactCount ? ` Only ${rankedFacts.length} facts have recorded answers so far.` : ""} These answers count toward your usual progress.`}</p>
+            {worstFactCount !== null && <details className="fine-print"><summary>How facts are chosen</summary><p>Recent mistakes come first, then slower correct answers. We use up to 10 recent first attempts per fact, with newer answers counting more. Retries and disputed recognition are excluded; uncertain times do not affect speed ranking. Unpracticed facts are not ranked. You can adjust the selection in the grid.</p></details>}
             <label>Round length<select value={questionCount} onChange={event => setQuestionCount(Number(event.target.value))}>{QUESTION_COUNT_OPTIONS.map(count => <option key={count} value={count}>{count} questions</option>)}</select></label>
             <div className="voice-plan"><strong>◉ Speak your answers</strong><p>Correct answers move on automatically. Review wrong answers at your own pace.<br/>Goal: start your answer within 1.50s.</p></div>
             <button className="button primary start-round" onClick={() => startPractice()} disabled={!speechSupported || numberSpeechStatus === "loading" || selectedCount === 0 || !progressReady}>{numberSpeechStatus === "loading" ? "Preparing voice…" : automaticity?.session && automaticity.session.status !== "ended" ? "Resume round" : "Start practice →"}</button>
             <p className="fine-print">{selectedCount ? `${selectedCount} facts selected · practice as much as you like` : "Choose at least one fact to begin."}</p>
             {numberSpeechStatus === "failed" && <p className="notice">Number recognition could not load. <button className="text-button" onClick={() => void enableNumberSpeech()}>Try again</button></p>}
           </div>
-          <FactGrid operation={operation} selected={selectedFacts[operation]} onChange={next => setSelectedFacts(current => ({ ...current, [operation]: next }))}/>
+          <FactGrid operation={operation} selected={practiceFactIds} onChange={next => { setWorstFactCounts(current => ({ ...current, [operation]: null })); setSelectedFacts(current => ({ ...current, [operation]: next })); }}/>
         </section>
         <div className="subject-progress"><MasteryProgress score={subjectSummary?.score ?? 0} subject={operationLabel(operation)} studentName={activeStudent?.name ?? localUserName ?? "Student"} factCount={allCards.length} assessedCount={subjectSummary?.assessed ?? 0}/><button className="text-button" onClick={() => setView("progress")}>See my progress →</button></div>
         <p className="fine-print">{subjectSummary?.verified ?? 0} of {allCards.length} facts mastered through later spaced checks. Progress covers every fact in {operationLabel(operation).toLowerCase()}.</p>
