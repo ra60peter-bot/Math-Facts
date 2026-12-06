@@ -565,16 +565,19 @@ test("practice feedback uses the inclusive 1.5-second cutoff and correct colors"
   const code = ts.transpileModule(source.slice(begin, finish) + "\nglobalThis.respond = handleResponse;", {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText;
-  for (const [parsed, elapsed, label, tone] of [
+  for (const [parsed, elapsed, label, tone, reliable = true, retry = false] of [
     [8, 1499, "Correct!", "good"], [8, 1500, "Correct!", "good"],
     [8, 1501, "Slow!", "slow"], [7, 700, "Wrong!", "wrong"],
     [null, 4000, "Wrong!", "wrong"],
+    [8, 2100, "Correct!", "good", false],
+    [7, 2100, "Wrong!", "wrong", false],
+    [8, 800, "Correct!", "good", true, true],
   ]) {
     let feedback, waitingForNext;
     const timers = [];
     const context = {
       useCallback: fn => fn, answerHandledRef: { current: false },
-      preferences: {showTimes:true,successSound:false}, retryRef:{current:false}, beforeAnswerRef:{current:null},
+      preferences: {showTimes:false,successSound:false}, retryRef:{current:retry}, beforeAnswerRef:{current:null},
       AUTOMATICITY_CONFIG: {automaticityTargetMs:1500},
       automaticityRef: {current:{session:{current:{id:"presentation",fact:{id:"test"}}}}},
       applyAttemptResult: () => ({events:[{id:"presentation",completedAt:1000}],session:{gradedCount:1}}),
@@ -588,14 +591,15 @@ test("practice feedback uses the inclusive 1.5-second cutoff and correct colors"
       operationSymbol: () => "+",
     };
     vm.runInNewContext(code, context);
-    context.respond({ id: "test", a: 3, b: 5, operation: "add" }, parsed === null ? "" : String(parsed), parsed, elapsed);
+    context.respond({ id: "test", a: 3, b: 5, operation: "add" }, parsed === null ? "" : String(parsed), parsed, elapsed, reliable);
     assert.ok(feedback.text.startsWith(label));
     assert.equal(feedback.tone, tone);
-    assert.ok(feedback.text.includes("seconds"));
+    assert.ok(feedback.text.includes(`${(elapsed / 1000).toFixed(2)} seconds`));
+    assert.equal(feedback.text.includes("(estimated)"), !reliable);
     if (tone === "wrong") assert.equal(feedback.correctAnswer, 8);
     assert.equal(waitingForNext, parsed !== 8);
     assert.equal(timers.length, parsed === 8 ? 1 : 0);
-    if (parsed === 8) { assert.equal(timers[0].fn, context.advance); assert.equal(timers[0].ms, elapsed <= 1500 ? 1200 : 1800); }
+    if (parsed === 8) { assert.equal(timers[0].fn, context.advance); assert.equal(timers[0].ms, reliable && !retry && elapsed <= 1500 ? 1200 : 1800); }
   }
 });
 

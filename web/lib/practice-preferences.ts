@@ -1,6 +1,6 @@
 export const MICROPHONE_CONFIRMED_KEY = "math-facts-microphone-confirmed-v1";
 export const PREFERENCES_KEY = "math-facts-comfort-v1";
-export const defaultPreferences = { showTimes: true, successSound: false, celebrationSound: true, motion: true };
+export const defaultPreferences = { successSound: false, celebrationSound: true, motion: true };
 export type PracticePreferences = typeof defaultPreferences;
 
 export function microphoneConfirmed() {

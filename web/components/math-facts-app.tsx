@@ -561,9 +561,9 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     const nextState = updateCardState(previousState, !answerCorrect ? "again" : passed ? "good" : "hard", responseMs);
     if (comparable) { statesRef.current = { ...statesRef.current, [card.id]: nextState }; setStates(statesRef.current); }
     setHeard(transcript || "No answer heard"); setListenState("");
-    const elapsed = comparable && preferences.showTimes ? ` · ${(responseMs / 1000).toFixed(2)} seconds` : "";
+    const elapsed = ` · ${(responseMs / 1000).toFixed(2)} seconds${timingReliable ? "" : " (estimated)"}`;
     setResult(passed ? { text: `Correct!${elapsed}`, tone: "good" }
-      : answerCorrect ? { text: comparable ? `Slow!${elapsed}` : "Correct!", tone: comparable ? "slow" : "good" }
+      : answerCorrect ? { text: comparable ? `Slow!${elapsed}` : `Correct!${elapsed}`, tone: comparable ? "slow" : "good" }
       : { text: `Wrong!${elapsed}`, tone: "wrong", correctAnswer: answerFor(card) });
     if (!comparable) setListenState(retryRef.current ? "Retry practice · no speed or mastery result" : "Answer recorded · timing unavailable");
     if (answerCorrect && preferences.successSound) {
@@ -746,7 +746,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         // save an attempt yet: a partial "twenty" can still become "twenty eight".
         const parsed = parseSpokenNumber(transcript, voiceMappingsRef.current);
         const correct = parsed === answerFor(card);
-        const elapsed = preferences.showTimes && !retryRef.current ? ` · ${(latestResponseMs / 1000).toFixed(2)} seconds` : "";
+        const elapsed = ` · ${(latestResponseMs / 1000).toFixed(2)} seconds`;
         const awaitingTiming = retryRef.current || soundResponseMsRef.current === null;
         // A partial "one" can still become "one oh eight". Only a completed
         // answer may show Wrong; matching interim answers stay responsive.
@@ -807,7 +807,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     timeoutRef.current = window.setTimeout(() => fail("Microphone did not start. Tap Mic to retry."), TIMEOUT_MS);
     try { recognition.start(); }
     catch { fail("Microphone could not start. Tap Mic to retry."); }
-  }, [handleResponse, stopListening, preferences.showTimes]);
+  }, [handleResponse, stopListening]);
   useEffect(() => { startListeningRef.current = startListening; }, [startListening]);
 
   const startPractice = (checked = false) => {
@@ -916,10 +916,10 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const frameProps = { avatarProgress: progressReady && automaticity?.learnerId === progressOwnerId ? automaticity : null, view, onNavigate: setView, onExit: () => setPhase("setup" as Phase), isAdmin, accountName, avatarStudentId: student?.id ?? (!cloudUser ? progressOwnerId : undefined), onPreferences: () => setComfortOpen(true) };
   const comfortDialog = comfortOpen && <PracticeDialog title="Make practice comfortable" onClose={() => setComfortOpen(false)}>
     <p>Correct answers move on automatically. After a wrong answer, choose Next question when you’re ready. Pause whenever you need a break.</p>
-    {([["showTimes", "Show response times during practice"], ["successSound", "Short success sound"], ["motion", "Animated gumdrop celebrations"], ["celebrationSound", "Celebration music"]] as const).map(([key, label]) => <label className="check-row" key={key}><input type="checkbox" checked={preferences[key]} onChange={event => {
+    {([["successSound", "Short success sound"], ["motion", "Animated gumdrop celebrations"], ["celebrationSound", "Celebration music"]] as const).map(([key, label]) => <label className="check-row" key={key}><input type="checkbox" checked={preferences[key]} onChange={event => {
       const next = { ...preferences, [key]: event.target.checked }; setPreferences(next); try { localStorage.setItem(PREFERENCES_KEY, JSON.stringify(next)); } catch { /* Current visit still works. */ }
     }}/>{label}</label>)}
-    <p className="muted">Times remain available in History. Celebrations last eight seconds, with five tunes and five scenes mixed independently.</p>
+    <p className="muted">Response times always appear after each answer and in History. Celebrations last eight seconds, with five tunes and five scenes mixed independently.</p>
     <button className="button primary" onClick={() => setComfortOpen(false)}>Done</button>
   </PracticeDialog>;
   if (view === "microphone" && !student) return <AppFrame {...frameProps}>{comfortDialog}<MicrophoneCheck troubleshooting onBack={() => setView("students")}/><details className="microphone-advanced"><summary>Recognition settings and diagnostics</summary>{microphoneSettings}{speechReport && <details className="speech-test"><summary>Last practice recognition report</summary><textarea readOnly rows={8} value={speechReport} aria-label="Last recognition report"/></details>}</details></AppFrame>;
