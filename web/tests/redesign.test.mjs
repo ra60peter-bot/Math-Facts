@@ -38,7 +38,7 @@ test('uncertain timing, retries and disputes record usage without changing prior
     progress = A.startAutomaticSession(progress, { id:'round', operation:'mul', cards:[card], targetCount:10 });
     progress = A.presentQuestion(progress, {kind:'question',fact:card,attemptKind:'extra'});
     progress = A.applyAttemptResult(progress, {presentationId:progress.session.current.id, correct:!flags.disputed, responseMs:80, heard:'four', ...flags});
-    assert.equal(progress.session.gradedCount, 1);
+    assert.equal(progress.session.gradedCount, flags.disputed ? 0 : 1);
     assert.equal(progress.events.length, 1);
     assert.equal(progress.events[0].qualifiedCold, false);
     assert.equal(progress.facts[card.id].coldStreak, 4);

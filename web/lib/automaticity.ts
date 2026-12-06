@@ -195,7 +195,7 @@ export function applyAttemptResult(progress: AutomaticProgress, input: AttemptIn
   const session = progress.session, presentation = session?.current;
   if (!session || session.status === "ended" || !presentation || presentation.id !== input.presentationId || progress.events.some(e => e.id === input.presentationId)) return progress;
   const now = clock(), next = copy(progress, now), s = next.session!, fact = next.facts[presentation.fact.id];
-  const invalid = input.invalid || input.unrecognized || !Number.isFinite(input.responseMs) || input.responseMs < 0;
+  const invalid = input.invalid || input.unrecognized || input.disputed || !Number.isFinite(input.responseMs) || input.responseMs < 0;
   const result = invalid ? "INVALID" : input.abandoned ? "ABANDONED" : classifyResult(input);
   const event: AttemptEvent = { id: presentation.id, learnerId: next.learnerId, sessionId: s.id, factId: fact.id, familyId: fact.familyId, answer: answer(presentation.fact), presentedAt: presentation.presentedAt, completedAt: now, responseMs: Number.isFinite(input.responseMs) ? Math.max(0, input.responseMs) : 0, correct: input.correct, firstAnswerCorrect: input.firstAnswerCorrect ?? input.correct, assisted: Boolean(input.assisted), kind: presentation.kind, coldEligible: presentation.coldEligible, qualifiedCold: presentation.coldEligible && !input.assisted && !invalid && !input.abandoned, result, heard: input.heard ?? "" };
   next.events.push(event); s.current = null;
@@ -208,7 +208,7 @@ export function applyAttemptResult(progress: AutomaticProgress, input: AttemptIn
   s.counts[fact.id] = (s.counts[fact.id] ?? 0) + 1; s.gradedCount++;
   next.completions.push({ factId: fact.id, familyId: fact.familyId, answer: event.answer, at: now });
   // An explicit wrong grade is usable even if its response time is unknown.
-  if (event.retry || event.disputed || (event.timingReliable === false && !(input.confirmedWrong && !input.correct))) return next;
+  if (event.retry || (event.timingReliable === false && !(input.confirmedWrong && !input.correct))) return next;
   fact.latest = event;
   if (result !== "FAST_CORRECT") {
     s.finished = s.finished.filter(id => id !== fact.id);

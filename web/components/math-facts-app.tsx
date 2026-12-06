@@ -41,7 +41,7 @@ type Phase = "setup" | "practice" | "results" | "mic-check";
 type Attempt = { id: string; fact: string; operation: Operation; correct: boolean; answerCorrect: boolean; responseMs: number; heard: string; at: string; audit?: AttemptEvent };
 type SavedSession = { id: string; operation: Operation; startedAt: string; endedAt: string; attempts: Attempt[] };
 type Persisted = { states: Record<string, CardState>; sessions: SavedSession[]; automaticity?: AutomaticProgress | null };
-type PendingWrong = { card: FactCard; transcript: string; responseMs: number; attemptId: string; previousState: CardState };
+type PendingWrong = { card: FactCard; transcript: string; attemptId: string; previousState?: CardState };
 type AccountRole = "admin" | "user";
 type AccountProfile = { id: string; email: string; displayName: string | null; role: AccountRole; status: "active" | "blocked" };
 type StudentProfile = { id: string; ownerId: string; name: string; createdAt: string; ownerEmail?: string };
@@ -488,7 +488,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const sessionRecord = (auto: AutomaticProgress): SavedSession | null => {
     const session = auto.session;
     if (!session) return null;
-    return { id: session.id, operation: session.operation, startedAt: new Date(session.startedAt).toISOString(), endedAt: new Date(session.endedAt ?? Date.now()).toISOString(), attempts: auto.events.filter(e => e.sessionId === session.id && (e.unrecognized || (e.result !== "INVALID" && e.result !== "ABANDONED"))).map(e => {
+    return { id: session.id, operation: session.operation, startedAt: new Date(session.startedAt).toISOString(), endedAt: new Date(session.endedAt ?? Date.now()).toISOString(), attempts: auto.events.filter(e => e.sessionId === session.id && (e.unrecognized || e.disputed || (e.result !== "INVALID" && e.result !== "ABANDONED"))).map(e => {
       const parts = e.factId.split("-"); const op = parts[0] as Operation;
       return { id: e.id, fact: `${parts[1]} ${operationSymbol(op)} ${parts[2]}`, operation: op, correct: e.correct, answerCorrect: e.correct, responseMs: e.responseMs, heard: e.heard, at: new Date(e.completedAt).toISOString(), audit: e };
     }) };
@@ -569,8 +569,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     const audit = next.events.at(-1)!;
     // Legacy metrics remain available for historical views. They no longer select
     // questions or award mastery; both fast speeds receive the same grade.
-    const previousState = statesRef.current[card.id] ?? defaultState(card.id);
-    const nextState = updateCardState(previousState, !answerCorrect ? "again" : passed ? "good" : "hard", responseMs);
+    const previousState = statesRef.current[card.id];
+    const nextState = updateCardState(previousState ?? defaultState(card.id), !answerCorrect ? "again" : passed ? "good" : "hard", responseMs);
     if (comparable) { statesRef.current = { ...statesRef.current, [card.id]: nextState }; setStates(statesRef.current); }
     setHeard(transcript || "No answer heard"); setListenState("");
     const elapsed = confirmedWrong && !timingReliable ? " · Timing unavailable" : ` · ${(responseMs / 1000).toFixed(2)} seconds${timingReliable ? "" : " (estimated)"}`;
@@ -586,7 +586,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     setProgress(next.session!.gradedCount);
     if (!answerCorrect) {
       next = beginAnswerExposure(next, card);
-      if (!confirmedWrong) setPendingWrong({ card, transcript, responseMs, attemptId: audit.id, previousState });
+      if (!confirmedWrong) setPendingWrong({ card, transcript, attemptId: audit.id, previousState });
     }
     setWaitingForNext(!answerCorrect);
     if (answerCorrect) nextRef.current = window.setTimeout(advance, passed ? 1200 : 1800);
@@ -870,15 +870,25 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
 
   const allowPendingAnswer = () => {
     const before = beforeAnswerRef.current;
-    if (!pendingWrong || !before?.session?.current) return;
-    if (nextRef.current !== null) window.clearTimeout(nextRef.current);
-    const next = applyAttemptResult(before, { presentationId: before.session.current.id, correct: false, responseMs: pendingWrong.responseMs, heard: pendingWrong.transcript, disputed: true });
-    statesRef.current = { ...statesRef.current, [pendingWrong.card.id]: pendingWrong.previousState };
+    const progress = automaticityRef.current;
+    const attempt = progress?.events.at(-1);
+    if (!pendingWrong || !progress || !attempt || attempt.id !== pendingWrong.attemptId || before?.session?.current?.id !== attempt.id) return;
+    beforeAnswerRef.current = null;
+    // Keep the exposure to the answer the student already saw, then discard
+    // the grade and any learning updates it caused.
+    const reviewed = endAnswerExposure(progress);
+    const next = applyAttemptResult({ ...before, revision: reviewed.revision, exposures: reviewed.exposures }, {
+      presentationId: attempt.id, correct: false, responseMs: attempt.responseMs, heard: attempt.heard,
+      timingReliable: attempt.timingReliable, retry: attempt.retry, disputed: true,
+    });
+    const states = { ...statesRef.current };
+    if (pendingWrong.previousState) states[pendingWrong.card.id] = pendingWrong.previousState;
+    else delete states[pendingWrong.card.id];
+    statesRef.current = states;
     const audit = next.events.at(-1)!;
     attemptsRef.current = attemptsRef.current.map(a => a.id === audit.id ? { ...a, audit } : a);
-    persistAutomaticity(beginAnswerExposure(next, pendingWrong.card));
-    setResult({ text: "Recognition disputed · not a math mistake", tone: "slow" });
-    setPendingWrong(null); setListenState("No speed or mastery result");
+    persistAutomaticity(next);
+    advance();
   };
   const resolveUnrecognized = (markWrong: boolean) => {
     const before = beforeAnswerRef.current;
@@ -1071,7 +1081,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         <div className="round-reward-avatar"><StudentAvatar key={progressOwnerId} studentId={progressOwnerId} name={activeStudent?.name ?? localUserName ?? "Student"} progress={automaticity} editable/></div>
         <div className="stats">
           <Stat label="Correct answers" value={`${roundMetrics.correct} / ${roundMetrics.scored.length}`} />
-          <Stat label="Questions" value={String(currentSession.attempts.filter(attempt => !attempt.audit?.unrecognized).length)} />
+          <Stat label="Questions" value={String(roundMetrics.scored.length)} />
           <Stat label="Spoken response average" value={roundMetrics.averageMs === null ? "—" : `${(roundMetrics.averageMs / 1000).toFixed(2)}s`} />
         </div>
         <div className="form-row">
@@ -1267,7 +1277,7 @@ function SessionHistory({ sessions, detailedDates = false, onDelete, initiallyEx
       const date = detailedDates ? new Date(session.endedAt).toLocaleString() : new Date(session.endedAt).toLocaleDateString();
       return <Fragment key={session.id}>
         <tr className={`session-row ${expanded ? "expanded" : ""}`} onClick={toggle}>
-          <td>{date}</td><td>{operationLabel(session.operation)}</td><td>{session.attempts.filter(attempt => !attempt.audit?.unrecognized).length}</td>
+          <td>{date}</td><td>{operationLabel(session.operation)}</td><td>{metrics.scored.length}</td>
           <td>{metrics.scored.length ? `${Math.round((correct / metrics.scored.length) * 100)}%` : "-"}</td>
           <td>{averageMs !== null ? `${(averageMs / 1000).toFixed(2)}s` : "-"}</td>
           <td><div className="table-actions"><button className="button secondary" aria-expanded={expanded} aria-controls={detailsId} aria-label={`${expanded ? "Hide" : "View"} questions for ${operationLabel(session.operation)} on ${date}`} onClick={(event) => { event.stopPropagation(); toggle(); }}>{expanded ? "Hide questions" : "View questions"}</button>
@@ -1287,10 +1297,11 @@ function SessionHistory({ sessions, detailedDates = false, onDelete, initiallyEx
           {session.attempts.length === 0 ? <p className="muted">No question results were recorded.</p> : <table className="history-table attempt-table">
             <thead><tr><th scope="col" aria-sort={sort === "question" ? "ascending" : "none"}><button className="history-sort" onClick={() => setSort("question")} aria-label="Sort by question order"># {sort === "question" ? "↑" : "↕"}</button></th><th scope="col">Question</th><th scope="col">Answer heard</th><th scope="col">Response time</th><th scope="col" aria-sort={sort === "result" ? "other" : "none"}><button className="history-sort" onClick={() => setSort("result")}>Result {sort === "result" ? "↓" : "↕"}</button></th></tr></thead>
             <tbody>{sortHistoryAttempts(session.attempts, sort).map(({ attempt, questionNumber }) => {
-              const hasTime = hasComparableTime(attempt) || (attempt.audit?.unrecognized && attempt.audit.timingReliable !== false);
+              const unscored = attempt.audit?.unrecognized || attempt.audit?.disputed;
+              const hasTime = hasComparableTime(attempt) || (unscored && !attempt.audit?.retry && attempt.audit?.timingReliable !== false);
               return <tr key={attempt.id}>
                 <td>{questionNumber}</td><td>{attempt.fact}</td><td className="answer-heard">{attempt.heard?.trim() || "No answer recorded"}</td><td>{hasTime ? `${(attempt.responseMs / 1000).toFixed(2)}s` : attempt.audit?.retry ? "Retry · untimed" : "—"}</td>
-                <td><span className={`attempt-result ${historyResult(attempt)}`}>{attempt.audit?.unrecognized ? "Unscored · answer unclear" : attempt.audit?.disputed ? "Recognition disputed" : !hasTime ? attempt.answerCorrect ? "Correct · unverified speed" : "Wrong" : historyResult(attempt) === "slow" ? "Slow (correct)" : attempt.answerCorrect ? "Correct" : "Wrong"}</span></td>
+                <td><span className={`attempt-result ${historyResult(attempt)}`}>{attempt.audit?.unrecognized ? "Unscored · answer unclear" : attempt.audit?.disputed ? "Unscored · recognition disputed" : !hasTime ? attempt.answerCorrect ? "Correct · unverified speed" : "Wrong" : historyResult(attempt) === "slow" ? "Slow (correct)" : attempt.answerCorrect ? "Correct" : "Wrong"}</span></td>
               </tr>;
             })}</tbody>
           </table>}

@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
   const sessionsByStudent = new Map<string, Array<Record<string, unknown>>>();
   for (const session of sessions ?? []) {
     const sessionAttempts = attemptsBySession.get(session.id) ?? [];
-    const counted = sessionAttempts.filter(attempt => !attempt.automaticity_audit?.unrecognized);
+    const counted = sessionAttempts.filter(attempt => !attempt.automaticity_audit?.unrecognized && !attempt.automaticity_audit?.disputed);
     const correct = counted.filter((attempt) => attempt.answer_correct).length;
     const averageMs = counted.length
       ? Math.round(counted.reduce((sum, attempt) => sum + attempt.response_ms, 0) / counted.length)

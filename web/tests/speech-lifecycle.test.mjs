@@ -519,37 +519,41 @@ test("51 and fifty-one are recognized even though they are not multiplication pr
   }
 });
 
-test("a correction after feedback preserves the first answer and cannot award automaticity", () => {
+test("disputing a heard number at the round limit replaces the grade and advances once", () => {
   const begin = source.indexOf("  const allowPendingAnswer = () => {");
-  const end = source.indexOf("  const exitPractice =", begin);
+  const end = source.indexOf("  const resolveUnrecognized =", begin);
   const code = ts.transpileModule(source.slice(begin, end) + "\nglobalThis.accept = allowPendingAnswer;", {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText;
-  const before = { totalAttempts: 2 };
-  let reviewed, retryGrade, feedback, next;
+  const last = { id: "wrong", responseMs: 900, timingReliable: false, heard: "51" };
+  const before = { revision: 20, session:{ gradedCount: 19, current:{id:"wrong"} } };
+  const exposures = [{ kind: "answer" }];
+  const graded = { revision: 22, session: { gradedCount: 20 }, events: [last] };
+  let advances = 0;
   const context = {
-    beforeAnswerRef:{current:{session:{current:{id:"wrong"}}}},
-    applyAttemptResult: (before, input) => ({events:[{id:"wrong",disputed:input.disputed}]}),
-    beginAnswerExposure: p=>p, persistAutomaticity() {}, setListenState() {},
-    pendingWrong: { card: { id: "mul-5-10" }, transcript: "51", responseMs: 900, attemptId: "wrong", previousState: before },
-    normalizeSpokenPhrase: parser.exports.normalizeSpokenPhrase,
-    gradeResponse: () => "easy",
-    reviewCardState: (state, grade, ms) => { reviewed = { state, grade, ms }; return { totalAttempts: 3 }; },
+    beforeAnswerRef:{current:before}, automaticityRef:{current:graded},
+    endAnswerExposure: progress => ({...progress, revision:23, exposures}),
+    applyAttemptResult: (checkpoint, input) => {
+      assert.equal(checkpoint.session.gradedCount, 19);
+      assert.equal(checkpoint.revision, 23);
+      assert.equal(checkpoint.exposures, exposures);
+      assert.equal(input.disputed, true);
+      assert.equal(input.heard, last.heard);
+      assert.equal(input.timingReliable, false);
+      return {...checkpoint, events:[{...last, disputed:true, result:"INVALID"}]};
+    },
+    persistAutomaticity(progress) { context.automaticityRef.current = progress; },
+    pendingWrong: { card: { id: "mul-5-10" }, transcript: "51", attemptId: "wrong", previousState: {totalAttempts:2} },
     statesRef: { current: { "mul-5-10": { totalAttempts: 3 } } },
-    attemptsRef: { current: [{ id: "other", answerCorrect: false }, { id: "wrong", answerCorrect: false, correct: false, responseMs: 900, heard: "51" }] },
-    setStates() {}, setPendingWrong() {}, setResult: result => { feedback = result; },
-    scheduleRetry: (_card, grade) => { retryGrade = grade; }, nextRef: { current: null },
-    advance() {}, window: { setTimeout: fn => { next = fn; } },
+    attemptsRef: { current: [{ id: "other" }, last] },
+    advance() { assert.equal(context.automaticityRef.current.session.gradedCount, 19); advances++; },
   };
-  vm.runInNewContext(code, context); context.accept();
-  assert.equal(reviewed, undefined);
+  vm.runInNewContext(code, context); context.accept(); context.accept();
   assert.equal(context.attemptsRef.current.length, 2);
-  assert.equal(context.attemptsRef.current[0].answerCorrect, false);
-  assert.equal(context.attemptsRef.current[1].answerCorrect, false);
   assert.equal(context.attemptsRef.current[1].heard, "51");
   assert.equal(context.attemptsRef.current[1].audit.disputed, true);
-  assert.equal(retryGrade, undefined); assert.equal(feedback.tone, "slow");
-  assert.equal(next, undefined); // disputing recognition must also wait for Next question
+  assert.equal(context.statesRef.current["mul-5-10"].totalAttempts, 2);
+  assert.equal(advances, 1);
 });
 test("network, permission and Safari audio interruptions do not record an answer", () => {
   for (const error of ["network", "not-allowed", "audio-capture", "audio-interrupted"]) {

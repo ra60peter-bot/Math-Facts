@@ -25,7 +25,7 @@ export async function POST(request:NextRequest) {
     if(progress.automaticity && (progress.automaticity.learnerId!==studentId || progress.automaticity.version!==1))throw new Error("Progress belongs to a different student.");
     for(const session of progress.sessions) {
       if (!Array.isArray(session.attempts) || !["add", "sub", "mul"].includes(session.operation)) throw new Error("Invalid session.");
-      const counted = session.attempts.filter(attempt => !(attempt.audit?.result === "INVALID" && attempt.audit.unrecognized === true));
+      const counted = session.attempts.filter(attempt => !(attempt.audit?.result === "INVALID" && (attempt.audit.unrecognized === true || attempt.audit.disputed === true)));
       if (counted.length > 100) throw new Error("Invalid session.");
       // A single transaction inserts a new history entry and its attempts.
       // Existing history is immutable here: no edits, deletes or ID reassignment.
