@@ -51,6 +51,40 @@ function coldVisit(h, c, ms = 1300) {
   return h.attempt(c, ms, true, "check");
 }
 
+test("unclear speech leaves one more question in a 20-question round", () => {
+  const first = card("mul-7-4"), other = card("mul-8-3");
+  const h = harness([first, other]);
+  h.end(); h.start(20);
+  const before = h.p.facts[first.id];
+  h.attempt(first, 0, false, "assessment", { unrecognized: true, heard: "4D 9 12 18" });
+  assert.equal(h.p.session.gradedCount, 0);
+  assert.deepEqual(h.p.facts[first.id], before);
+  assert.equal(h.select().fact.id, other.id);
+  for (let index = 0; index < 20; index++) {
+    const next = h.select();
+    assert.equal(next.kind, "question");
+    h.attempt(next.fact, 1200, true, next.attemptKind);
+  }
+  assert.equal(h.select().kind, "none");
+  assert.equal(h.p.session.gradedCount, 20);
+  assert.equal(h.p.events.length, 21);
+  const [unclear] = h.p.events;
+  assert.equal(unclear.heard, "4D 9 12 18");
+  assert.equal(unclear.unrecognized, true);
+  assert.equal(unclear.result, "INVALID");
+});
+
+test("marking unclear speech wrong counts toward the round even without a reliable time", () => {
+  const fact = card("mul-7-4"), h = harness([fact]);
+  h.end(); h.start(1);
+  const attempt = h.attempt(fact, 0, false, "assessment", { heard: "4D 9 12 18", timingReliable: false, confirmedWrong: true });
+  assert.equal(attempt.result, "WRONG_OR_ASSISTED");
+  assert.equal(attempt.timingReliable, false);
+  assert.equal(h.p.facts[fact.id].stage, "TRAINING");
+  assert.equal(h.p.session.gradedCount, 1);
+  assert.equal(h.select().kind, "none");
+});
+
 test("stable ordered identities, preserved ranges, and operation-specific interference families", () => {
   assert.equal(makeCards("mul").length, 121);
   assert.equal(makeCards("add").length, 81);

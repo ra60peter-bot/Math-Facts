@@ -22,6 +22,7 @@ export type BrowserSpeechRecognition = {
   onspeechstart: (() => void) | null;
   onspeechend: (() => void) | null;
   onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onnomatch?: ((event: { results?: SpeechResults | null }) => void) | null;
   onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
   onend: (() => void) | null;
   start: () => void;

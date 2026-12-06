@@ -48,6 +48,7 @@ function harness() {
     answerFor: () => 28,
     setListenState: value => statuses.push(value),
     parseSpokenNumber: parser.exports.parseSpokenNumber,
+    normalizeSpokenPhrase: parser.exports.normalizeSpokenPhrase,
     readNumberResult: speech.exports.readNumberResult,
     addNumberHints: speech.exports.addNumberHints,
     stopListening() {
@@ -225,14 +226,12 @@ test("recognition processing wait is bounded and late callbacks after expiry can
   assert.equal(h.answers.length, 1); assert.equal(h.answers[0][2], null); assert.equal(h.context.recognitionRef.current, null);
 });
 
-test("failed practice reports include raw alternatives, capture deadline and end", () => {
-  const h = harness(); let report = ""; h.context.setSpeechReport = (value) => { report = value; };
+test("an answer introduction without a number is saved unscored after the deadline", () => {
+  const h = harness();
   h.startAudio(); h.clock(1000); h.result("The answer is", true, ["answer is"]);
   h.expire(); h.recognition.onend();
-  assert.match(report, /choice 2: "answer is"/);
-  assert.match(report, /Five-second deadline: stop audio capture/);
-  assert.match(report, /Recognition ended/);
-  assert.equal(h.answers.length, 0);
+  assert.equal(h.answers.length, 1);
+  assert.deepEqual(h.answers[0].slice(1), ["The answer is", null, 0, false, "unrecognized"]);
 });
 
 test("sound or speech without a transcript records one unanswered attempt, not a mic failure", () => {
@@ -408,11 +407,21 @@ test("digit answers inside answer phrases are recognized without guessing from e
   assert.equal(parser.exports.parseSpokenNumber("the answer is 10 or 40"), null);
   assert.equal(parser.exports.parseSpokenNumber("2 + 8 = 10"), null);
 });
-test("finalized nonnumeric speech keeps listening and eventually offers an unscored retry", () => {
-  const h = harness(); h.startAudio(); h.result("unrecognized", true);
-  assert.equal(h.answers.length, 0); h.expire(); h.expire();
-  assert.equal(h.answers.length, 0); assert.match(h.statuses.at(-1), /no number was recognized/);
+test("finalized nonsensical speech is saved once as unscored without waiting for the deadline", () => {
+  const h = harness(); h.startAudio(); h.clock(600); h.recognition.onspeechstart();
+  h.result("4D 9 12 18", true);
+  h.result("twenty eight", true); h.recognition.onend();
+  assert.equal(h.answers.length, 1);
+  assert.deepEqual(h.answers[0].slice(1), ["4D 9 12 18", null, 600, true, "unrecognized"]);
   assert.equal(h.context.recognitionRef.current, null);
+});
+
+test("browser no-match saves its best transcript without grading a low-confidence number", () => {
+  for (const results of [null, [{0:{transcript:"twenty eight"}, length:1, isFinal:true}]]) {
+    const h = harness(); h.startAudio();
+    h.recognition.onnomatch({results});
+    assert.deepEqual(h.answers[0].slice(1), [results ? "twenty eight" : "", null, 0, false, "unrecognized"]);
+  }
 });
 
 test("a final answer introduction does not commit before a single-syllable number arrives", () => {
@@ -603,18 +612,42 @@ test("practice feedback uses the inclusive 1.5-second cutoff and correct colors"
   }
 });
 
-test("resuming paused wrong-answer feedback waits for Next question", () => {
+test("the unclear-answer choice either advances once or replaces the record with an explicit wrong grade", () => {
+  const begin = source.indexOf("  const resolveUnrecognized =");
+  const end = source.indexOf("  const pausePractice =", begin);
+  const code = ts.transpileModule(source.slice(begin, end) + "\nglobalThis.resolveChoice = resolveUnrecognized;", {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  for (const markWrong of [false, true]) {
+    const card = { id: "mul-7-4" };
+    const before = { revision: 3, events: [], session: { current: { id: "question", fact: card } } };
+    const attempt = { id: "question", unrecognized: true, heard: "4D 9 12 18", responseMs: 0, timingReliable: false };
+    const progress = { revision: 5, events: [attempt] };
+    let advanced = 0;
+    const graded = [];
+    const context = { current: card, beforeAnswerRef: { current: before }, automaticityRef: { current: progress }, answerHandledRef: { current: true },
+      advance: () => { advanced++; }, handleResponse: (...args) => graded.push(args) };
+    vm.runInNewContext(code, context);
+    context.resolveChoice(markWrong); context.resolveChoice(markWrong);
+    assert.equal(advanced, markWrong ? 0 : 1);
+    assert.deepEqual(graded, markWrong ? [[card, attempt.heard, null, 0, false, "confirmed-wrong"]] : []);
+    assert.equal(context.automaticityRef.current.revision, progress.revision);
+    assert.equal(context.automaticityRef.current.session?.current?.id, markWrong ? "question" : undefined);
+  }
+});
+
+test("resuming paused feedback preserves wrong-answer navigation and the unclear-answer choice", () => {
   const begin = source.indexOf("  const resumePractice = () => {");
   const end = source.indexOf("  const exitPractice =", begin);
   const code = ts.transpileModule(source.slice(begin,end) + "\nglobalThis.resume = resumePractice;", {
     compilerOptions: {target:ts.ScriptTarget.ES2020},
   }).outputText;
-  for (const waitingForNext of [true,false]) {
+  for (const [waitingForNext, result] of [[true, { tone: "wrong" }], [false, { tone: "neutral" }], [false, { tone: "good" }]]) {
     let advanced = 0, listening = 0, paused = true;
-    const context = { waitingForNext, numberSpeechActiveRef:{current:false}, automaticityRef:{current:null},
+    const context = { waitingForNext, result, numberSpeechActiveRef:{current:false}, automaticityRef:{current:null},
       pausedFeedbackRef:{current:true}, current:{id:"fact"}, setPaused:value => { paused=value; },
       advance:()=>{advanced++;}, startListening:()=>{listening++;} };
     vm.runInNewContext(code,context); context.resume();
-    assert.equal(paused,false); assert.equal(listening,0); assert.equal(advanced,waitingForNext ? 0 : 1);
+    assert.equal(paused,false); assert.equal(listening,0); assert.equal(advanced,result.tone === "good" ? 1 : 0);
   }
 });

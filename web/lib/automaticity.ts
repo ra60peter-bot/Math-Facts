@@ -20,7 +20,7 @@ export type AttemptEvent = {
   presentedAt: number; completedAt: number; responseMs: number; correct: boolean; assisted: boolean;
   firstAnswerCorrect: boolean; kind: AttemptKind; coldEligible: boolean; qualifiedCold: boolean;
   result: ResultClass | "INVALID" | "ABANDONED"; heard: string;
-  timingReliable?: boolean; retry?: boolean; disputed?: boolean;
+  timingReliable?: boolean; retry?: boolean; disputed?: boolean; unrecognized?: boolean;
 };
 export type AutomaticSession = {
   id: string; startedAt: number; endedAt: number | null; operation: Operation; factIds: string[]; targetCount: number;
@@ -190,25 +190,25 @@ export function presentQuestion(progress: AutomaticProgress, selection: Extract<
   next.exposures.push({ factId: fact.id, familyId: fact.familyId, answer: answer(selection.fact), at: now, date: practiceDate(now, next.timeZone), kind: "prompt", presentationId: id });
   return next;
 }
-export type AttemptInput = { presentationId: string; correct: boolean; responseMs: number; assisted?: boolean; firstAnswerCorrect?: boolean; timeout?: boolean; invalid?: boolean; abandoned?: boolean; heard?: string; timingReliable?: boolean; retry?: boolean; disputed?: boolean };
+export type AttemptInput = { presentationId: string; correct: boolean; responseMs: number; assisted?: boolean; firstAnswerCorrect?: boolean; timeout?: boolean; invalid?: boolean; abandoned?: boolean; heard?: string; timingReliable?: boolean; retry?: boolean; disputed?: boolean; unrecognized?: boolean; confirmedWrong?: boolean };
 export function applyAttemptResult(progress: AutomaticProgress, input: AttemptInput, clock: Clock = Date.now): AutomaticProgress {
   const session = progress.session, presentation = session?.current;
   if (!session || session.status === "ended" || !presentation || presentation.id !== input.presentationId || progress.events.some(e => e.id === input.presentationId)) return progress;
   const now = clock(), next = copy(progress, now), s = next.session!, fact = next.facts[presentation.fact.id];
-  const invalid = input.invalid || !Number.isFinite(input.responseMs) || input.responseMs < 0;
+  const invalid = input.invalid || input.unrecognized || !Number.isFinite(input.responseMs) || input.responseMs < 0;
   const result = invalid ? "INVALID" : input.abandoned ? "ABANDONED" : classifyResult(input);
   const event: AttemptEvent = { id: presentation.id, learnerId: next.learnerId, sessionId: s.id, factId: fact.id, familyId: fact.familyId, answer: answer(presentation.fact), presentedAt: presentation.presentedAt, completedAt: now, responseMs: Number.isFinite(input.responseMs) ? Math.max(0, input.responseMs) : 0, correct: input.correct, firstAnswerCorrect: input.firstAnswerCorrect ?? input.correct, assisted: Boolean(input.assisted), kind: presentation.kind, coldEligible: presentation.coldEligible, qualifiedCold: presentation.coldEligible && !input.assisted && !invalid && !input.abandoned, result, heard: input.heard ?? "" };
   next.events.push(event); s.current = null;
   if (input.timingReliable === false) event.timingReliable = false;
   if (input.retry) event.retry = true;
   if (input.disputed) event.disputed = true;
+  if (input.unrecognized) event.unrecognized = true;
   if (event.timingReliable === false || event.retry || event.disputed) event.qualifiedCold = false;
   if (result === "INVALID" || result === "ABANDONED") return next;
   s.counts[fact.id] = (s.counts[fact.id] ?? 0) + 1; s.gradedCount++;
   next.completions.push({ factId: fact.id, familyId: fact.familyId, answer: event.answer, at: now });
-  // Keep these attempts in history without awarding or removing mastery from
-  // a retry, uncertain measurement, or a reported recognition mistake.
-  if (event.retry || event.disputed || event.timingReliable === false) return next;
+  // An explicit wrong grade is usable even if its response time is unknown.
+  if (event.retry || event.disputed || (event.timingReliable === false && !(input.confirmedWrong && !input.correct))) return next;
   fact.latest = event;
   if (result !== "FAST_CORRECT") {
     s.finished = s.finished.filter(id => id !== fact.id);

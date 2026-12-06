@@ -33,7 +33,7 @@ import { NumberSpeechRecognition, prepareNumberSpeech } from "../lib/number-spee
 import { needsPersistentNumberAudio, prepareSafariNumberAudio, releaseSafariNumberAudio } from "../lib/safari-number-audio";
 import { HistorySort, historyResult, sortHistoryAttempts } from "../lib/history-sort";
 import { CardState, Operation, TIMEOUT_MS, defaultState, updateCardState } from "../lib/learning";
-import { parseSpokenNumber } from "../lib/number-parser";
+import { normalizeSpokenPhrase, parseSpokenNumber } from "../lib/number-parser";
 import { hasSupabaseConfig, supabaseBrowser } from "../lib/supabase-browser";
 
 type View = "practice" | "history" | "progress" | "students" | "users" | "microphone";
@@ -281,7 +281,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const [heard, setHeard] = useState("");
   const [speechReport, setSpeechReport] = useState("");
   const [listenState, setListenState] = useState("");
-  const [result, setResult] = useState<{ text: string; tone: "good" | "slow" | "wrong"; correctAnswer?: number } | null>(null);
+  const [result, setResult] = useState<{ text: string; tone: "good" | "slow" | "wrong" | "neutral"; correctAnswer?: number } | null>(null);
   const [pendingWrong, setPendingWrong] = useState<PendingWrong | null>(null);
   const [speechSupported, setSpeechSupported] = useState(true);
   const [localSpeechStatus, setLocalSpeechStatus] = useState<LocalSpeechStatus | "browser">("browser");
@@ -382,6 +382,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
       recognitionRef.current = null;
       recognition.onend = null;
       recognition.onresult = null;
+      recognition.onnomatch = null;
       recognition.onerror = null;
       recognition.onstart = null;
       recognition.onaudiostart = null;
@@ -487,7 +488,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const sessionRecord = (auto: AutomaticProgress): SavedSession | null => {
     const session = auto.session;
     if (!session) return null;
-    return { id: session.id, operation: session.operation, startedAt: new Date(session.startedAt).toISOString(), endedAt: new Date(session.endedAt ?? Date.now()).toISOString(), attempts: auto.events.filter(e => e.sessionId === session.id && e.result !== "INVALID" && e.result !== "ABANDONED").map(e => {
+    return { id: session.id, operation: session.operation, startedAt: new Date(session.startedAt).toISOString(), endedAt: new Date(session.endedAt ?? Date.now()).toISOString(), attempts: auto.events.filter(e => e.sessionId === session.id && (e.unrecognized || (e.result !== "INVALID" && e.result !== "ABANDONED"))).map(e => {
       const parts = e.factId.split("-"); const op = parts[0] as Operation;
       return { id: e.id, fact: `${parts[1]} ${operationSymbol(op)} ${parts[2]}`, operation: op, correct: e.correct, answerCorrect: e.correct, responseMs: e.responseMs, heard: e.heard, at: new Date(e.completedAt).toISOString(), audit: e };
     }) };
@@ -503,7 +504,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     const next = endAutomaticSession(auto);
     automaticityRef.current = next; setAutomaticity(next);
     const completed = sessionRecord(next)!;
-    setCelebrating(completed.attempts.length >= auto.session.targetCount && shouldCelebrate(practiceMetrics(completed.attempts).scored, practiceMetrics(completed.attempts).scored.length) ? chooseCelebration() : null);
+    const { scored } = practiceMetrics(completed.attempts);
+    setCelebrating(auto.session.gradedCount >= auto.session.targetCount && shouldCelebrate(scored, scored.length) ? chooseCelebration() : null);
     saveProgress(statesRef.current, [completed, ...sessions.filter(s => s.id !== completed.id)]);
     setSessionNotice(notice); setPhase("results"); setCurrent(null); selectionRef.current = null;
   }, [saveProgress, sessions, stopListening]);
@@ -543,17 +545,27 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     };
   }, [persistAutomaticity]);
 
-  const handleResponse = useCallback((card: FactCard, transcript: string, parsed: number | null, responseMs: number, timingReliable = true) => {
+  const handleResponse = useCallback((card: FactCard, transcript: string, parsed: number | null, responseMs: number, timingReliable = true, recognitionDecision?: "unrecognized" | "confirmed-wrong") => {
     const auto = automaticityRef.current, presentation = auto?.session?.current;
     if (answerHandledRef.current || !auto || !presentation || presentation.fact.id !== card.id) return;
     answerHandledRef.current = true;
     stopListening();
     const answerCorrect = parsed === answerFor(card);
+    const unrecognized = recognitionDecision === "unrecognized";
+    const confirmedWrong = recognitionDecision === "confirmed-wrong";
     const comparable = timingReliable && !retryRef.current;
     const passed = answerCorrect && comparable && responseMs <= AUTOMATICITY_CONFIG.automaticityTargetMs;
     beforeAnswerRef.current = auto;
-    let next = applyAttemptResult(auto, { presentationId: presentation.id, correct: answerCorrect, firstAnswerCorrect: answerCorrect, responseMs, timeout: parsed === null, heard: transcript, timingReliable, retry: retryRef.current });
+    let next = applyAttemptResult(auto, { presentationId: presentation.id, correct: answerCorrect, firstAnswerCorrect: answerCorrect, responseMs, timeout: parsed === null && !recognitionDecision, heard: transcript, timingReliable, retry: retryRef.current, unrecognized, confirmedWrong });
     if (next === auto) return;
+    if (unrecognized) {
+      setHeard(transcript);
+      setResult({ text: timingReliable ? `Answer unclear · ${(responseMs / 1000).toFixed(2)} seconds` : "Answer unclear", tone: "neutral" });
+      setListenState("Choose how to count this answer");
+      setWaitingForNext(false);
+      persistAutomaticity(next);
+      return;
+    }
     const audit = next.events.at(-1)!;
     // Legacy metrics remain available for historical views. They no longer select
     // questions or award mastery; both fast speeds receive the same grade.
@@ -561,7 +573,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     const nextState = updateCardState(previousState, !answerCorrect ? "again" : passed ? "good" : "hard", responseMs);
     if (comparable) { statesRef.current = { ...statesRef.current, [card.id]: nextState }; setStates(statesRef.current); }
     setHeard(transcript || "No answer heard"); setListenState("");
-    const elapsed = ` · ${(responseMs / 1000).toFixed(2)} seconds${timingReliable ? "" : " (estimated)"}`;
+    const elapsed = confirmedWrong && !timingReliable ? " · Timing unavailable" : ` · ${(responseMs / 1000).toFixed(2)} seconds${timingReliable ? "" : " (estimated)"}`;
     setResult(passed ? { text: `Correct!${elapsed}`, tone: "good" }
       : answerCorrect ? { text: comparable ? `Slow!${elapsed}` : `Correct!${elapsed}`, tone: comparable ? "slow" : "good" }
       : { text: `Wrong!${elapsed}`, tone: "wrong", correctAnswer: answerFor(card) });
@@ -574,7 +586,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     setProgress(next.session!.gradedCount);
     if (!answerCorrect) {
       next = beginAnswerExposure(next, card);
-      setPendingWrong({ card, transcript, responseMs, attemptId: audit.id, previousState });
+      if (!confirmedWrong) setPendingWrong({ card, transcript, responseMs, attemptId: audit.id, previousState });
     }
     setWaitingForNext(!answerCorrect);
     if (answerCorrect) nextRef.current = window.setTimeout(advance, passed ? 1200 : 1800);
@@ -628,6 +640,11 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
       setResult(null);
       setListenState(message);
     };
+    const finishUnrecognized = (transcript: string) => {
+      if (!isActive()) return;
+      const elapsed = soundResponseMsRef.current;
+      handleResponse(card, transcript, null, elapsed ?? 0, elapsed !== null, "unrecognized");
+    };
     const finish = () => {
       if (!isActive()) return;
       if (!latestTranscript) {
@@ -637,11 +654,10 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         return;
       }
       const parsed = parseSpokenNumber(latestTranscript, voiceMappingsRef.current);
-      if (parsed === null) {
-        fail("Words were heard, but no number was recognized. Tap Mic to retry. No answer was scored.");
+      if (parsed === null || (recognition.usesWordTiming && !latestNumberFinal)) {
+        finishUnrecognized(latestTranscript);
         return;
       }
-      if (recognition.usesWordTiming && !latestNumberFinal) { fail("The number was not finished. Tap Mic to retry. No answer was scored."); return; }
       if (soundResponseMsRef.current === null) {
         // Keep the understood answer. An unavailable acoustic boundary must
         // not invent a zero time; transcript arrival is an explicit estimate.
@@ -739,8 +755,11 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
       setHeard(transcript);
       // "Final" can mark only a segment such as "the answer is". Keep
       // listening until a number arrives; a finalized prefix is not wrong.
-      if (event.results[event.results.length - 1]?.isFinal && parsedNumber !== null) {
+      const final = event.results[event.results.length - 1]?.isFinal;
+      if (final && parsedNumber !== null) {
         finish();
+      } else if (final && !/^(?:(?:the |my |your )?answer(?: is)?|(?:it|that) (?:is|s))$/.test(normalizeSpokenPhrase(transcript))) {
+        finishUnrecognized(transcript);
       } else {
         // Show feedback alongside the live transcript. Do not stop recognition or
         // save an attempt yet: a partial "twenty" can still become "twenty eight".
@@ -755,6 +774,11 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
           : { text: `${latestResponseMs <= AUTOMATICITY_CONFIG.automaticityTargetMs ? "Correct!" : "Slow!"}${elapsed}`, tone: latestResponseMs <= AUTOMATICITY_CONFIG.automaticityTargetMs ? "good" : "slow" });
         if (!correct) setListenState("Listening — finishing your answer…");
       }
+    };
+    recognition.onnomatch = (event) => {
+      if (!isActive() || !ready) return;
+      const transcript = event.results ? Array.from({ length: event.results.length }, (_, i) => event.results?.[i][0]?.transcript ?? "").join(" ").trim() : "";
+      finishUnrecognized(transcript || latestTranscript);
     };
     recognition.onerror = (event: BrowserSpeechRecognitionErrorEvent) => {
       if (!isActive()) return;
@@ -856,6 +880,22 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     setResult({ text: "Recognition disputed · not a math mistake", tone: "slow" });
     setPendingWrong(null); setListenState("No speed or mastery result");
   };
+  const resolveUnrecognized = (markWrong: boolean) => {
+    const before = beforeAnswerRef.current;
+    const progress = automaticityRef.current;
+    const attempt = progress?.events.at(-1);
+    if (!current || !progress || !before?.session?.current || !attempt?.unrecognized || attempt.id !== before.session.current.id) return;
+    beforeAnswerRef.current = null;
+    if (!markWrong) {
+      advance();
+      return;
+    }
+    // Apply the explicit grade from the original presentation so it replaces
+    // the unscored record and consumes exactly one question.
+    automaticityRef.current = { ...before, revision: progress.revision };
+    answerHandledRef.current = false;
+    handleResponse(current, attempt.heard, null, attempt.responseMs, attempt.timingReliable !== false, "confirmed-wrong");
+  };
   const pausePractice = () => {
     if (nextRef.current !== null) window.clearTimeout(nextRef.current);
     pausedFeedbackRef.current = answerHandledRef.current;
@@ -868,7 +908,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     if (numberSpeechActiveRef.current) prepareSafariNumberAudio();
     if (automaticityRef.current) persistAutomaticity(resumeAutomaticSession(automaticityRef.current));
     setPaused(false);
-    if (pausedFeedbackRef.current) { if (!waitingForNext) advance(); }
+    if (pausedFeedbackRef.current) { if (!waitingForNext && result?.tone !== "neutral") advance(); }
     else if (current) startListening(current);
   };
 
@@ -884,6 +924,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
 
   const subjectSummary = automaticity ? getProgressSummary(automaticity, allCards) : null;
   const currentSession = phase === "results" ? sessions[0] : null;
+  const roundMetrics = currentSession ? practiceMetrics(currentSession.attempts) : null;
   const accountName = student?.name || account?.displayName || account?.email || localUserName;
 
   const microphoneSettings = (
@@ -1001,6 +1042,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
           <div className={`result ${result?.tone ?? ""}`}>{result?.text ?? (questionReady ? "Say your answer aloud" : "Opening the microphone…")}</div>
           {result?.correctAnswer !== undefined && <div className="answer-reveal">{current.a} {operationSymbol(operation)} {current.b} = {result.correctAnswer}</div>}
           {pendingWrong && <><p>Heard: <strong>{pendingWrong.transcript || "No answer"}</strong></p><button className="text-button" onClick={allowPendingAnswer}>That’s not what I said</button></>}
+          {result?.tone === "neutral" && <div className="answer-actions"><button className="button secondary" onClick={() => resolveUnrecognized(true)}>Mark wrong</button>{" "}<button className="button primary" onClick={() => resolveUnrecognized(false)}>Move on</button></div>}
           {waitingForNext && <div className="answer-actions"><button className="button primary" onClick={advance}>{progress >= questionCount ? "See results" : "Next question"}</button></div>}
           {!result && recognitionFailed && <div className="recovery-actions"><p className="muted">{listenState}</p><button className="button primary" onClick={restartRecognition}>Try microphone again</button><p className="fine-print">No answer was scored. An adult can troubleshoot in Family controls.</p></div>}
         </div>
@@ -1019,7 +1061,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   }
 
   return <AppFrame {...frameProps}>{comfortDialog}
-    {phase === "results" && currentSession ? (
+    {phase === "results" && currentSession && roundMetrics ? (
       <div className="setup">
         {celebrating && <SessionCelebration choice={celebrating} onFinished={dismissCelebration} sound={preferences.celebrationSound} motion={preferences.motion} />}
         <p className="eyebrow">Practice counts</p><h1>Nice work showing up.</h1>
@@ -1028,9 +1070,9 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         {automaticity && <RoundHighlights progress={automaticity} sessionId={currentSession.id}/>}
         <div className="round-reward-avatar"><StudentAvatar key={progressOwnerId} studentId={progressOwnerId} name={activeStudent?.name ?? localUserName ?? "Student"} progress={automaticity} editable/></div>
         <div className="stats">
-          <Stat label="Correct answers" value={`${practiceMetrics(currentSession.attempts).correct} / ${practiceMetrics(currentSession.attempts).scored.length}`} />
-          <Stat label="Questions" value={String(currentSession.attempts.length)} />
-          <Stat label="Spoken response average" value={practiceMetrics(currentSession.attempts).averageMs === null ? "—" : `${(practiceMetrics(currentSession.attempts).averageMs! / 1000).toFixed(2)}s`} />
+          <Stat label="Correct answers" value={`${roundMetrics.correct} / ${roundMetrics.scored.length}`} />
+          <Stat label="Questions" value={String(currentSession.attempts.filter(attempt => !attempt.audit?.unrecognized).length)} />
+          <Stat label="Spoken response average" value={roundMetrics.averageMs === null ? "—" : `${(roundMetrics.averageMs / 1000).toFixed(2)}s`} />
         </div>
         <div className="form-row">
           <button className="button primary" onClick={() => startPractice()} disabled={!speechSupported || numberSpeechStatus === "loading" || selectedCount === 0 || !progressReady} title="Practice again with the same student, operation, selected facts, and question count">Repeat this round →</button>
@@ -1225,7 +1267,7 @@ function SessionHistory({ sessions, detailedDates = false, onDelete, initiallyEx
       const date = detailedDates ? new Date(session.endedAt).toLocaleString() : new Date(session.endedAt).toLocaleDateString();
       return <Fragment key={session.id}>
         <tr className={`session-row ${expanded ? "expanded" : ""}`} onClick={toggle}>
-          <td>{date}</td><td>{operationLabel(session.operation)}</td><td>{session.attempts.length}</td>
+          <td>{date}</td><td>{operationLabel(session.operation)}</td><td>{session.attempts.filter(attempt => !attempt.audit?.unrecognized).length}</td>
           <td>{metrics.scored.length ? `${Math.round((correct / metrics.scored.length) * 100)}%` : "-"}</td>
           <td>{averageMs !== null ? `${(averageMs / 1000).toFixed(2)}s` : "-"}</td>
           <td><div className="table-actions"><button className="button secondary" aria-expanded={expanded} aria-controls={detailsId} aria-label={`${expanded ? "Hide" : "View"} questions for ${operationLabel(session.operation)} on ${date}`} onClick={(event) => { event.stopPropagation(); toggle(); }}>{expanded ? "Hide questions" : "View questions"}</button>
@@ -1244,10 +1286,13 @@ function SessionHistory({ sessions, detailedDates = false, onDelete, initiallyEx
           {session.attempts.length > 0 && <p className="muted" aria-live="polite">{sort === "result" ? "Wrong answers first, then slow correct answers, then correct answers at or under 1.5 seconds. Each group is ordered slowest to fastest." : "In question order. Select Result to show wrong answers first, then slow answers, then correct answers."}</p>}
           {session.attempts.length === 0 ? <p className="muted">No question results were recorded.</p> : <table className="history-table attempt-table">
             <thead><tr><th scope="col" aria-sort={sort === "question" ? "ascending" : "none"}><button className="history-sort" onClick={() => setSort("question")} aria-label="Sort by question order"># {sort === "question" ? "↑" : "↕"}</button></th><th scope="col">Question</th><th scope="col">Answer heard</th><th scope="col">Response time</th><th scope="col" aria-sort={sort === "result" ? "other" : "none"}><button className="history-sort" onClick={() => setSort("result")}>Result {sort === "result" ? "↓" : "↕"}</button></th></tr></thead>
-            <tbody>{sortHistoryAttempts(session.attempts, sort).map(({ attempt, questionNumber }) => <tr key={attempt.id}>
-              <td>{questionNumber}</td><td>{attempt.fact}</td><td className="answer-heard">{attempt.heard?.trim() || "No answer recorded"}</td><td>{hasComparableTime(attempt) ? `${(attempt.responseMs / 1000).toFixed(2)}s` : attempt.audit?.retry ? "Retry · untimed" : "—"}</td>
-              <td><span className={`attempt-result ${historyResult(attempt)}`}>{attempt.audit?.disputed ? "Recognition disputed" : !hasComparableTime(attempt) ? attempt.answerCorrect ? "Correct · unverified speed" : "Wrong" : historyResult(attempt) === "slow" ? "Slow (correct)" : attempt.answerCorrect ? "Correct" : "Wrong"}</span></td>
-            </tr>)}</tbody>
+            <tbody>{sortHistoryAttempts(session.attempts, sort).map(({ attempt, questionNumber }) => {
+              const hasTime = hasComparableTime(attempt) || (attempt.audit?.unrecognized && attempt.audit.timingReliable !== false);
+              return <tr key={attempt.id}>
+                <td>{questionNumber}</td><td>{attempt.fact}</td><td className="answer-heard">{attempt.heard?.trim() || "No answer recorded"}</td><td>{hasTime ? `${(attempt.responseMs / 1000).toFixed(2)}s` : attempt.audit?.retry ? "Retry · untimed" : "—"}</td>
+                <td><span className={`attempt-result ${historyResult(attempt)}`}>{attempt.audit?.unrecognized ? "Unscored · answer unclear" : attempt.audit?.disputed ? "Recognition disputed" : !hasTime ? attempt.answerCorrect ? "Correct · unverified speed" : "Wrong" : historyResult(attempt) === "slow" ? "Slow (correct)" : attempt.answerCorrect ? "Correct" : "Wrong"}</span></td>
+              </tr>;
+            })}</tbody>
           </table>}
         </section></td></tr>}
       </Fragment>;

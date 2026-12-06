@@ -30,9 +30,10 @@ export async function GET(request: NextRequest) {
   const sessionsByStudent = new Map<string, Array<Record<string, unknown>>>();
   for (const session of sessions ?? []) {
     const sessionAttempts = attemptsBySession.get(session.id) ?? [];
-    const correct = sessionAttempts.filter((attempt) => attempt.answer_correct).length;
-    const averageMs = sessionAttempts.length
-      ? Math.round(sessionAttempts.reduce((sum, attempt) => sum + attempt.response_ms, 0) / sessionAttempts.length)
+    const counted = sessionAttempts.filter(attempt => !attempt.automaticity_audit?.unrecognized);
+    const correct = counted.filter((attempt) => attempt.answer_correct).length;
+    const averageMs = counted.length
+      ? Math.round(counted.reduce((sum, attempt) => sum + attempt.response_ms, 0) / counted.length)
       : 0;
     const current = sessionsByStudent.get(session.student_id) ?? [];
     current.push({
@@ -40,7 +41,7 @@ export async function GET(request: NextRequest) {
       operation: session.operation,
       startedAt: session.started_at,
       endedAt: session.ended_at,
-      questions: sessionAttempts.length,
+      questions: counted.length,
       correct,
       averageMs,
       attempts: sessionAttempts.map(attempt => ({

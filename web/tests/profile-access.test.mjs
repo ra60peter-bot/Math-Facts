@@ -114,10 +114,12 @@ test('every existing account-management route enforces owner/admin guard',async(
 test('student recording derives owner on the server, uses immutable RPC, and excludes stale deck states',async()=>{
  const saved=[],rpc=[];
  const route=compile('app/api/progress/route.ts',{'next/server':{NextResponse},'../../../lib/access-server':{sameOrigin:()=>true,requireStudentAccess:async()=>({service:{rpc:async(name,args)=>{rpc.push({name,args});return {error:null};}},student:{owner_id:'real-owner'}})},'../../../lib/cards':{makeCards:()=>[{id:'add-1-1'}]},'../../../lib/cloud-progress':{uploadProgress:async(...args)=>saved.push(args)}});
- const result=await route.POST({json:async()=>({studentId:'alice',ownerId:'fake-owner',progress:{states:{'add-1-1':{cardId:'add-1-1'},'mul-15-15':{cardId:'mul-15-15'}},sessions:[{id:'session',operation:'add',attempts:[]}],automaticity:{version:1,learnerId:'alice'}}})});
+ const attempts = [...Array.from({length:100}, () => ({answerCorrect:true})), {answerCorrect:false, heard:'4D 9 12 18', audit:{result:'INVALID', unrecognized:true}}];
+ const result=await route.POST({json:async()=>({studentId:'alice',ownerId:'fake-owner',progress:{states:{'add-1-1':{cardId:'add-1-1'},'mul-15-15':{cardId:'mul-15-15'}},sessions:[{id:'session',operation:'add',attempts}],automaticity:{version:1,learnerId:'alice'}}})});
  assert.equal(result.status,200);assert.equal(rpc[0].args.p_owner_id,'real-owner');
  assert.equal(saved[0][2],'real-owner');assert.equal(saved[0][3].sessions.length,0);
  assert.equal(Object.keys(saved[0][3].states).length,1);assert.equal(route.DELETE,undefined);
+ assert.equal(rpc[0].args.p_session.attempts.at(-1).heard, '4D 9 12 18');
 });
 test('student progress rejects cross-learner snapshots before writing',async()=>{
  let written=false;
