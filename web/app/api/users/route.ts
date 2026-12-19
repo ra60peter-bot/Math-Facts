@@ -1,82 +1,79 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireAdmin } from "../../../lib/admin-server";
+import { collectRows, isDatabaseId, readSessionPage } from "../../../lib/session-pages";
+
+const json = (body: unknown, status = 200) =>
+  NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+
+// Count sessions in Postgres. Only the owner key and a count per active student
+// are needed for the accounts table, regardless of how long they have practiced.
+async function accounts(service: SupabaseClient) {
+  const [profiles, counts] = await Promise.all([
+    collectRows((from, to) => service.from("profiles")
+      .select("id,email,display_name,role,access_status,is_admin,created_at", { count: "exact" })
+      .is("deleted_at", null).order("created_at").order("id").range(from, to)),
+    collectRows((from, to) => service.from("students")
+      .select("owner_id,practice_sessions!practice_sessions_student_owner_fkey(count)", { count: "exact" })
+      .is("deleted_at", null).order("id").range(from, to)),
+  ]);
+  const totals = new Map<string, { studentCount: number; sessionCount: number }>();
+  for (const row of counts) {
+    const total = totals.get(row.owner_id) ?? { studentCount: 0, sessionCount: 0 };
+    total.studentCount++;
+    total.sessionCount += row.practice_sessions[0]?.count ?? 0;
+    totals.set(row.owner_id, total);
+  }
+  return json({ users: profiles.map(profile => ({
+    id: profile.id, email: profile.email, displayName: profile.display_name,
+    role: profile.role === "admin" || profile.is_admin ? "admin" : "user",
+    status: profile.access_status, createdAt: profile.created_at,
+    ...(totals.get(profile.id) ?? { studentCount: 0, sessionCount: 0 }),
+    students: [], // Older open clients expect an array here.
+  })) });
+}
+
+async function students(service: SupabaseClient, ownerId: string) {
+  const rows = await collectRows((from, to) => service.from("students")
+    .select("id,display_name,created_at,profiles!students_owner_id_fkey!inner(deleted_at),practice_sessions!practice_sessions_student_owner_fkey(count)", { count: "exact" })
+    .eq("owner_id", ownerId).is("deleted_at", null).is("profiles.deleted_at", null)
+    .order("display_name").order("id").range(from, to));
+  return json({ students: rows.map(row => ({
+    id: row.id, name: row.display_name, createdAt: row.created_at,
+    sessionCount: row.practice_sessions[0]?.count ?? 0,
+  })) });
+}
 
 export async function GET(request: NextRequest) {
   const auth = await requireAdmin(request);
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-
-  const [
-    { data: profiles, error: profileError },
-    { data: students, error: studentError },
-    { data: sessions, error: sessionError },
-    { data: attempts, error: attemptError },
-  ] = await Promise.all([
-    auth.service.from("profiles").select("id,email,display_name,role,access_status,is_admin,created_at").is("deleted_at", null).order("created_at"),
-    auth.service.from("students").select("id,owner_id,display_name,created_at,automaticity").is("deleted_at", null).order("display_name"),
-    auth.service.from("practice_sessions").select("id,student_id,operation,started_at,ended_at").order("ended_at", { ascending: false }),
-    auth.service.from("attempts").select("id,session_id,fact,operation,answer_correct,is_correct,response_ms,heard,created_at,automaticity_audit").order("created_at"),
-  ]);
-  if (profileError || studentError || sessionError || attemptError) {
-    return NextResponse.json({ error: profileError?.message ?? studentError?.message ?? sessionError?.message ?? attemptError?.message }, { status: 500 });
+  if (!auth.ok) return json({ error: auth.error }, auth.status);
+  const { service } = auth;
+  const params = request.nextUrl.searchParams;
+  const ownerId = params.get("ownerId");
+  const studentId = params.get("studentId");
+  const cursor = params.get("cursor");
+  if ((ownerId !== null && !isDatabaseId(ownerId)) ||
+    (studentId !== null && (!ownerId || !isDatabaseId(studentId))) || (cursor !== null && !studentId)) {
+    return json({ error: "Invalid account or student." }, 400);
   }
-
-  const attemptsBySession = new Map<string, NonNullable<typeof attempts>>();
-  for (const attempt of attempts ?? []) {
-    const current = attemptsBySession.get(attempt.session_id) ?? [];
-    current.push(attempt);
-    attemptsBySession.set(attempt.session_id, current);
+  try {
+    if (!ownerId) return await accounts(service);
+    if (!studentId) return await students(service, ownerId);
+    // The service role bypasses RLS. Check both ownership and recovery status
+    // on every page, and never send the student's entire scheduler snapshot.
+    const columns = cursor === null
+      ? "id,facts:automaticity->facts,profiles!students_owner_id_fkey!inner(deleted_at)"
+      : "id,profiles!students_owner_id_fkey!inner(deleted_at)";
+    const { data: student, error } = await service.from("students").select(columns)
+      .eq("owner_id", ownerId).eq("id", studentId).is("deleted_at", null).is("profiles.deleted_at", null)
+      .maybeSingle();
+    if (error) throw error;
+    if (!student) return json({ error: "Student is no longer available." }, 404);
+    const page = await readSessionPage(service, studentId, cursor);
+    const reportProgress = "facts" in student && student.facts ? { facts: student.facts } : null;
+    return json({ ...page, reportProgress });
+  } catch (error) {
+    if (error instanceof RangeError) return json({ error: error.message }, 400);
+    return json({ error: "Could not load the requested records. Please try again." }, 500);
   }
-
-  const sessionsByStudent = new Map<string, Array<Record<string, unknown>>>();
-  for (const session of sessions ?? []) {
-    const sessionAttempts = attemptsBySession.get(session.id) ?? [];
-    const counted = sessionAttempts.filter(attempt => !attempt.automaticity_audit?.unrecognized && !attempt.automaticity_audit?.disputed);
-    const correct = counted.filter((attempt) => attempt.answer_correct).length;
-    const averageMs = counted.length
-      ? Math.round(counted.reduce((sum, attempt) => sum + attempt.response_ms, 0) / counted.length)
-      : 0;
-    const current = sessionsByStudent.get(session.student_id) ?? [];
-    current.push({
-      id: session.id,
-      operation: session.operation,
-      startedAt: session.started_at,
-      endedAt: session.ended_at,
-      questions: counted.length,
-      correct,
-      averageMs,
-      attempts: sessionAttempts.map(attempt => ({
-        id: attempt.id, fact: attempt.fact, operation: attempt.operation,
-        answerCorrect: attempt.answer_correct ?? attempt.is_correct,
-        correct: attempt.answer_correct ?? attempt.is_correct,
-        responseMs: attempt.response_ms, heard: attempt.heard ?? "", at: attempt.created_at,
-        audit: attempt.automaticity_audit ?? undefined,
-      })),
-    });
-    sessionsByStudent.set(session.student_id, current);
-  }
-
-  const studentsByOwner = new Map<string, Array<Record<string, unknown>>>();
-  for (const student of students ?? []) {
-    const current = studentsByOwner.get(student.owner_id) ?? [];
-    current.push({
-      id: student.id,
-      name: student.display_name,
-      createdAt: student.created_at,
-      reportProgress: student.automaticity?.facts ? { facts: student.automaticity.facts } : null,
-      sessions: sessionsByStudent.get(student.id) ?? [],
-    });
-    studentsByOwner.set(student.owner_id, current);
-  }
-
-  return NextResponse.json({
-    users: (profiles ?? []).map((profile) => ({
-      id: profile.id,
-      email: profile.email,
-      displayName: profile.display_name,
-      role: profile.role === "admin" || profile.is_admin ? "admin" : "user",
-      status: profile.access_status,
-      createdAt: profile.created_at,
-      students: studentsByOwner.get(profile.id) ?? [],
-    })),
-  });
 }

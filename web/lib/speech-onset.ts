@@ -29,7 +29,12 @@ export class SpeechOnset {
     if (frames.length < 8) return undefined;
     const sorted = [...frames].sort((a, b) => a - b);
     const floor = sorted[Math.floor(sorted.length * 0.2)];
-    const peak = sorted[Math.floor(sorted.length * 0.95)];
+    // A 150ms word following 4.8s of silence occupies less than 5% of the
+    // recording. Use the strongest sustained 30ms rather than discarding it.
+    let peak = 0;
+    for (let i = 2; i < frames.length; i++) {
+      peak = Math.max(peak, Math.min(frames[i - 2], frames[i - 1], frames[i]));
+    }
     if (peak <= floor * 2 || peak < 0.00001) return undefined;
     const threshold = Math.max(floor * 3, peak * 0.02, 0.00001);
     let runStart = -1, active = 0, gap = 0;

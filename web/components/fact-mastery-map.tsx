@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { FactCard } from "../lib/cards";
 import { factLabel, reportLabels, type buildProgressReport, type ReportStatus } from "../lib/progress-report";
 
-const symbols: Record<ReportStatus, string> = { unseen: "○", practice: "↻", slow: "◷", fast: "ϟ", mastered: "★" };
+const symbols: Record<ReportStatus, string> = { unseen: "○", practice: "↻", slow: "◷", fast: "ϟ", untimed: "✓", mastered: "★" };
 type Report = ReturnType<typeof buildProgressReport>;
 export function FactMasteryMap({ report, onPractice }: { report: Report; onPractice?: (card: FactCard) => void }) {
   const [selected, setSelected] = useState<string | null>(null);

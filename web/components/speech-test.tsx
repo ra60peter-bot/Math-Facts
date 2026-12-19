@@ -59,7 +59,7 @@ export function SpeechTest({ local, numbers = false }: { local: boolean; numbers
       setStatus("Test finished. You can test another number.");
     };
     const stopCapture = () => {
-      log("Four-second deadline: stop audio capture; wait for buffered transcript");
+      log(`${TIMEOUT_MS / 1000}-second deadline reached. Processing buffered speech.`);
       setStatus("Finishing recognition…");
       drain = window.setTimeout(finish, SPEECH_RESULT_GRACE_MS);
       try { recognition.stop(); } catch { finish(); }
@@ -74,7 +74,7 @@ export function SpeechTest({ local, numbers = false }: { local: boolean; numbers
       recognition.beginAnswerWindow?.(performance.now());
       window.clearTimeout(timer);
       timer = window.setTimeout(stopCapture, TIMEOUT_MS);
-      log("Audio capture started; four-second answer window started");
+      log(`Audio capture started. ${TIMEOUT_MS / 1000}-second answer window started.`);
       setStatus(`Say “${word}” now. Say only this one number.`);
     };
     recognition.onsoundstart = () => log("Sound detected");
@@ -121,7 +121,7 @@ export function SpeechTest({ local, numbers = false }: { local: boolean; numbers
     if (!event.currentTarget.open) { stopRef.current(); setRunning(false); }
   }}>
     <summary>Test speech recognition</summary>
-    <p>Test one answer at a time, with the same four-second answering window as practice. Wait for “Say” before speaking. This does not save scores or audio.</p>
+    <p>Test one answer at a time, with a {TIMEOUT_MS / 1000}-second answering window. Wait for “Say” before speaking. This does not save scores or audio.</p>
     <p role="status">{status}</p>
     {heard && <p>{heard}</p>}
     <div className="form-row">

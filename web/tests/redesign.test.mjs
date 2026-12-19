@@ -28,6 +28,16 @@ test('one successful microphone check survives reloads and students, but stays i
   storage.clear(); assert.equal(nextVisit.microphoneConfirmed(), false);
 });
 
+test('the owner’s engine setting in one browser carries over to its student profiles', () => {
+  const storage=new Map(), owner=modules(storage)('lib/practice-preferences.ts');
+  assert.equal(owner.readVoiceMode(),'numbers');
+  for(const mode of ['browser','local','numbers']) {
+    owner.saveVoiceMode(mode);
+    assert.equal(modules(storage)('lib/practice-preferences.ts').readVoiceMode(),mode);
+    assert.equal(modules()('lib/practice-preferences.ts').readVoiceMode(),'numbers');
+  }
+});
+
 test('uncertain timing, retries and disputes record usage without changing prior mastery or speed evidence', () => {
   const load = modules(), A = load('lib/automaticity.ts'), { makeCards } = load('lib/cards.ts');
   const card = makeCards('mul')[0];

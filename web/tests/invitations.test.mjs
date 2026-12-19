@@ -8,7 +8,7 @@ const source=fs.readFileSync(new URL('../app/api/invites/route.ts',import.meta.u
 function setup({profile=null,lookupError=null,restoreError=null,emailError=null,inviteError=null,admin=true}={}) {
   const events=[];
   const service={
-    from(table){const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:profile,error:lookupError}),
+    from(){const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:profile,error:lookupError}),
       upsert:async values=>{events.push(['eligible',values.email]);return {};},
       update:()=>({eq:async()=>{events.push(['activate']);return {};}}),
       delete:()=>{throw Error('Must not revoke invitation eligibility');}};return q;},

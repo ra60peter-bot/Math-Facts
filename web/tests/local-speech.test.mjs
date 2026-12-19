@@ -19,6 +19,12 @@ test("installed language packs are reused", async () => {
   assert.equal(await prepareLocalSpeech({ available: async () => "available", install: async () => { installs++; return true; } }, () => {}), true);
   assert.equal(installs, 0);
 });
+test("checking a saved preference never starts a pack installation in a student profile", async () => {
+  const states=[];
+  const available=await prepareLocalSpeech({available:async()=>"downloadable",install:async()=>assert.fail("requires explicit owner action")},state=>states.push(state),()=>{},false);
+  assert.equal(available,false);
+  assert.deepEqual(states,["checking","failed"]);
+});
 test("download is verified before local recognition is enabled", async () => {
   const statuses = []; let checks = 0;
   assert.equal(await prepareLocalSpeech({ available: async () => ++checks === 1 ? "downloadable" : "available", install: async options => {

@@ -18,6 +18,7 @@ function load(name) {
 }
 const A = load("automaticity"), { makeCards } = load("cards"), { defaultState } = load("learning");
 const C = load("automaticity-config").AUTOMATICITY_CONFIG;
+const {compactProgress} = load("compact-progress");
 const DAY = 86400000, BASE = Date.parse("2026-01-01T12:00:00Z");
 const deck = [ ...makeCards("add"), ...makeCards("sub"), ...makeCards("mul") ];
 const card = id => deck.find(c => c.id === id);
@@ -237,7 +238,7 @@ test("early optional practice is exposure, cannot advance ladder, and blocks the
   assert.equal(h.p.facts[c.id].dueAt,due);h.at(due+1000);assert.equal(A.coldEligible(h.p,c,h.now),false);
 });
 
-test("new local date and DST transitions never substitute for 24 actual hours", () => {
+test("new local date and DST transitions never substitute for the minimum elapsed interval", () => {
   const c=card("mul-3-2"),h=harness(deck,"America/Los_Angeles");
   h.at(Date.parse("2026-03-08T07:30:00Z"));assess(h,c); h.end();h.start();
   h.p.facts[c.id].dueAt=0;
@@ -323,12 +324,25 @@ test("four dates AND seven-day streak span are explicitly enforced", () => {
   assert.equal(h.p.facts[c.id].stage,"MAINTENANCE");
 });
 
-test("allocation makes seven training and three check presentations when both eligible", () => {
-  const h=harness();
-  for (const c of makeCards("mul").filter(c => c.a <= c.b).slice(0,20)) {h.p.facts[c.id].stage="TRAINING";h.p.facts[c.id].trainingSince=BASE-1000;}
-  const kinds=[];
-  for(let i=0;i<10;i++){const choice=h.select();assert.equal(choice.kind,"question");kinds.push(choice.attemptKind === "training" ? "TRAINING" : "CHECK");h.attempt(choice.fact,1000,true,choice.attemptKind);}
-  assert.equal(JSON.stringify(kinds),JSON.stringify(C.allocation));
+test("a balanced round reserves four weak, three due, two unseen and one maintenance question when available", () => {
+  const cards = makeCards("mul"), h = harness(cards);
+  for (const [index,c] of cards.entries()) {
+    const fact = h.p.facts[c.id];
+    if (index < 20) Object.assign(fact, {stage:"TRAINING", trainingSince:BASE-1000});
+    else if (index < 40) Object.assign(fact, {stage:"VERIFYING", dueAt:BASE-5000});
+    else if (index < 60) Object.assign(fact, {stage:"MAINTENANCE", dueAt:BASE});
+  }
+  const kinds = [];
+  for (let i=0; i<10; i++) {
+    const choice = h.select();
+    assert.equal(choice.kind, "question");
+    kinds.push(h.p.facts[choice.fact.id].stage);
+    h.attempt(choice.fact,1000,true,choice.attemptKind);
+  }
+  assert.equal(kinds.filter(k=>k==="TRAINING").length,4);
+  assert.equal(kinds.filter(k=>k==="VERIFYING").length,3);
+  assert.equal(kinds.filter(k=>k==="UNASSESSED").length,2);
+  assert.equal(kinds.filter(k=>k==="MAINTENANCE").length,1);
 });
 
 test("empty queue falls back and oldest due checks precede assessments", () => {
@@ -519,26 +533,175 @@ test("display progress credits correctness and fluency for every operation witho
     const c=card(id),h=harness([c]);
     assert.equal(A.getProgressSummary(h.p,[c]).score,0);
     assess(h,c,1000,false);assert.equal(A.getProgressSummary(h.p,[c]).score,0);
-    h.end();h.start();assess(h,c,3000);assert.equal(A.getProgressSummary(h.p,[c]).score,750);
-    h.end();h.start();assess(h,c,2000);assert.equal(A.getProgressSummary(h.p,[c]).score,875);
-    h.end();h.start();assess(h,c,1501);assert.equal(A.getProgressSummary(h.p,[c]).score,999);
-    h.end();h.start();assess(h,c,1500);assert.equal(A.getProgressSummary(h.p,[c]).score,1000);
+    h.end();h.start();assess(h,c,3000);assert.equal(A.getProgressSummary(h.p,[c]).score,700);
+    h.end();h.start();assess(h,c,2000);assert.equal(A.getProgressSummary(h.p,[c]).score,800);
+    h.end();h.start();assess(h,c,1501);assert.equal(A.getProgressSummary(h.p,[c]).score,900);
+    h.end();h.start();assess(h,c,1500);assert.equal(A.getProgressSummary(h.p,[c]).score,900);
     assert.equal(A.getProgressSummary(h.p,[c]).verified,0);
     h.end();h.start();assess(h,c,800,false);assert.equal(A.getProgressSummary(h.p,[c]).score,0);
   }
 });
 test("progress averages distinct selected facts, counts unseen as no evidence, and never inflates from repeated easy facts", () => {
  const a=card("mul-3-2"),b=card("mul-7-8"),h=harness([a,b]);
- assess(h,a,1000);assert.equal(A.getProgressSummary(h.p,[a,b]).score,500);
- h.end();h.start();assess(h,a,1000);assert.equal(A.getProgressSummary(h.p,[a,b]).score,500);
- assess(h,b,3000);assert.equal(A.getProgressSummary(h.p,[a,b]).score,875);
- assert.equal(A.getProgressSummary(h.p,[b]).score,750);
+ assess(h,a,1000);assert.equal(A.getProgressSummary(h.p,[a,b]).score,450);
+ h.end();h.start();assess(h,a,1000);assert.equal(A.getProgressSummary(h.p,[a,b]).score,450);
+ assess(h,b,3000);assert.equal(A.getProgressSummary(h.p,[a,b]).score,800);
+ assert.equal(A.getProgressSummary(h.p,[b]).score,700);
  assert.equal(A.getProgressSummary(h.p,[]).score,0);
 });
 test("assisted and corrected first answers do not earn progress; technical failures preserve prior evidence", () => {
  const c=card("mul-7-8"),h=harness([c]);
  h.attempt(c,1000,true,"assessment",{assisted:true});assert.equal(A.getProgressSummary(h.p,[c]).score,0);
  h.end();h.start();h.attempt(c,1000,true,"assessment",{firstAnswerCorrect:false});assert.equal(A.getProgressSummary(h.p,[c]).score,0);
- h.end();h.start();assess(h,c,3000);assert.equal(A.getProgressSummary(h.p,[c]).score,750);
- h.end();h.start();h.attempt(c,1000,false,"assessment",{invalid:true});assert.equal(A.getProgressSummary(h.p,[c]).score,750);
+ h.end();h.start();assess(h,c,3000);assert.equal(A.getProgressSummary(h.p,[c]).score,700);
+ h.end();h.start();h.attempt(c,1000,false,"assessment",{invalid:true});assert.equal(A.getProgressSummary(h.p,[c]).score,700);
+});
+
+test("ten repetitions at the same time every day allow exactly four independent checks by day 14", () => {
+  const c = card("mul-7-8"), h = harness([c]), days = [];
+  for (let day = 0; day < 16; day++) {
+    h.end(); h.at(BASE + day * DAY); h.start(10);
+    for (let i=0; i<10; i++) {
+      const next = h.select();
+      const outcome = h.attempt(next.fact, 1100, true, next.attemptKind);
+      if (outcome.qualifiedCold) {
+        assert.equal(i, 0);
+        days.push(day);
+      }
+      h.tick(2400);
+    }
+    assert.equal(A.getProgressSummary(h.p,[c]).score, 900 + days.length * 25);
+  }
+  assert.deepEqual(days, [1,3,7,14]);
+  assert.equal(h.p.events.length, 160);
+  assert.equal(h.p.facts[c.id].stage, "MAINTENANCE");
+  h.end(); h.start(); h.attempt(c, 1700, true, "extra");
+  assert.ok(A.getProgressSummary(h.p,[c]).score < 900);
+});
+
+test("regular visits tolerate 30 minutes of drift but never allow a same-date verification", () => {
+  const c = card("mul-7-8"), h = harness([c]);
+  h.at(Date.parse("2026-01-01T00:00:00Z"));
+  assess(h,c);
+  const earliest = h.p.facts[c.id].dueAt - 30*60*1000;
+  assert.equal(A.coldEligible(h.p,c,earliest),false);
+  h.at(BASE + DAY); assess(h,c,2200);
+  const permitted = h.p.facts[c.id].dueAt - 30*60*1000;
+  assert.equal(A.coldEligible(h.p,c,permitted-1),false);
+  assert.equal(A.coldEligible(h.p,c,permitted),true);
+});
+
+test("three weeks of ten daily fast answers cover the multiplication deck while keeping due reviews", () => {
+  const cards = makeCards("mul"), h = harness(cards), seen = new Set();
+  for (let day = 0; day < 21; day++) {
+    h.end(); h.at(BASE + day * (DAY + 60000)); h.start(10);
+    const before = seen.size;
+    for (let i=0; i<10; i++) {
+      const next = h.select();
+      seen.add(next.fact.id);
+      h.attempt(next.fact, 1100, true, next.attemptKind);
+      h.tick(2400);
+    }
+    assert.ok(seen.size - before >= Math.min(2, cards.length - before));
+  }
+  assert.equal(seen.size,121);
+  assert.ok(A.getProgressSummary(h.p,cards).coldChecks >= 60);
+});
+
+test("fast same-day coverage cannot earn mastery, and 120 verified facts cannot round up to 1000", () => {
+  const cards = makeCards("mul"), h = harness(cards);
+  for(let i=0; i<3; i++){
+    h.end(); h.start(50);
+    for(let q=0; q<50; q++) {
+      const next=h.select();
+      h.attempt(next.fact,1100,true,next.attemptKind);
+    }
+  }
+  const dayOne = A.getProgressSummary(h.p,cards);
+  assert.equal(dayOne.assessed,121);
+  assert.equal(dayOne.verified,0);
+  assert.equal(dayOne.score,900);
+  for(const c of cards) Object.assign(h.p.facts[c.id],{stage:"MAINTENANCE",coldStreak:4});
+  assert.equal(A.getProgressSummary(h.p,cards).score,1000);
+  Object.assign(h.p.facts[cards[0].id],{stage:"VERIFYING",coldStreak:3});
+  assert.equal(A.getProgressSummary(h.p,cards).score,999);
+  assert.equal(A.getProgressSummary(h.p,makeCards("add")).score,0);
+});
+
+test("summary counts archived and live checks exactly once for the requested ordered facts", () => {
+  const c=card("mul-7-8"), h=harness([c]);
+  assess(h,c); coldVisit(h,c);
+  h.p.archive={byFact:{[c.id]:{checks:3,correct:2,fast:1},"mul-8-7":{checks:10,correct:1,fast:0}},days:{},answers:13};
+  const summary = A.getProgressSummary(h.p,[c]);
+  assert.equal(summary.coldChecks,4);
+  assert.equal(summary.coldCorrectPercent,75);
+  assert.equal(summary.coldAutomaticPercent,50);
+});
+
+test("scheduler transitions never mutate earlier snapshots or copy unrelated historical records", () => {
+  const c=card("mul-7-8"), h=harness([c]);
+  const freeze = value => {
+    if (value && typeof value==="object" && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      Object.values(value).forEach(freeze);
+    }
+    return value;
+  };
+  const old = freeze(h.p);
+  h.show(c,"assessment"); freeze(h.p);
+  const event = h.result(false,5000,{timeout:true});
+  assert.equal(event.timeout,true);
+  assert.equal(old.events.length,0);
+  assert.equal(old.session.gradedCount,0);
+  assert.equal(old.facts[c.id].stage,"UNASSESSED");
+  h.p=A.beginAnswerExposure(freeze(h.p),c,()=>h.now);
+  h.tick(1500);
+  h.p=A.endAnswerExposure(freeze(h.p),()=>h.now);
+  freeze(h.p); coldVisit(h,c);
+  assert.equal(h.p.events[0],event);
+  assert.equal(h.p.facts["mul-8-7"],old.facts["mul-8-7"]);
+  assert.equal(h.p.facts[c.id].coldStreak,1);
+});
+
+test("compacting pending retries preserves elapsed and unrelated-question guards through repeated same answers", () => {
+  const target=card("mul-3-2"), reverse=card("mul-2-3"), same=card("add-3-3"), other=card("add-2-3");
+  const h=harness([target,same,other,reverse]);
+  assess(h,target,100,false);
+  h.attempt(reverse);
+  h.attempt(other);
+  for(let i=0;i<30;i++) h.attempt(same,1000,true,"extra");
+  const compact = compactProgress(h.p);
+  assert.equal(A.retryEligible(h.p,target,h.now),false);
+  assert.equal(A.retryEligible(compact,target,h.now),false);
+  assert.equal(compact.facts[target.id].pendingRetry.archivedUnrelated,2);
+  h.p=compact;
+  h.attempt(other);
+  h.p=compactProgress(h.p);
+  assert.equal(A.retryEligible(h.p,target,h.now),true);
+  h.p=A.beginAnswerExposure(h.p,target,()=>h.now);
+  h.p=A.endAnswerExposure(h.p,()=>h.now);
+  h.tick(15000);
+  assert.equal(A.retryEligible(h.p,target,h.now),false);
+  for(let i=0;i<3;i++){
+    h.attempt(other);
+    h.p=compactProgress(h.p);
+    assert.equal(A.retryEligible(h.p,target,h.now),i===2);
+  }
+});
+
+test("incremental compaction keeps the original question order, retry eligibility and scheduling outcomes", () => {
+  const cards=makeCards("mul"), reference=harness(cards), synced=harness(cards);
+  for(let d=0;d<5;d++) {
+    for(const h of [reference,synced]) {h.end();h.at(BASE+d*DAY);h.start(30);}
+    for(let q=0;q<30;q++) {
+      const a=reference.select(), b=synced.select();
+      assert.deepEqual(a,b);
+      for(const h of [reference,synced]) {
+        h.attempt(a.fact, q%4===0 ? 1800 : 1100, q%5!==0,a.attemptKind);
+        h.tick(1600);
+      }
+      synced.p=compactProgress(synced.p);
+      assert.deepEqual(A.getProgressSummary(reference.p,cards,()=>reference.now),A.getProgressSummary(synced.p,cards,()=>synced.now));
+    }
+  }
 });

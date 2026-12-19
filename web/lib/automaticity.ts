@@ -3,10 +3,11 @@ import type { FactCard } from "./cards";
 import type { CardState, Operation } from "./learning";
 
 const DAY = 86400000;
+const minimumColdGapMs = DAY - C.dailyToleranceMs;
 export type LearningStage = "UNASSESSED" | "TRAINING" | "VERIFYING" | "MAINTENANCE";
 export type ResultClass = "WRONG_OR_ASSISTED" | "FAST_CORRECT" | "SLOW_CORRECT" | "VERY_SLOW_CORRECT";
 export type AttemptKind = "assessment" | "training" | "check" | "extra";
-type Retry = { anchorAt: number; afterCompletion: number; minimumElapsedMs: number; minimumUnrelatedQuestions: number };
+type Retry = { anchorAt: number; afterCompletion: number; minimumElapsedMs: number; minimumUnrelatedQuestions: number; archivedUnrelated?: number };
 export type AutomaticFact = {
   id: string; familyId: string; stage: LearningStage; dueAt: number | null; intervalLevel: number;
   coldStreak: number; coldDates: string[]; firstColdAt: number | null; lastColdAt: number | null; lastColdDate: string | null;
@@ -20,7 +21,7 @@ export type AttemptEvent = {
   presentedAt: number; completedAt: number; responseMs: number; correct: boolean; assisted: boolean;
   firstAnswerCorrect: boolean; kind: AttemptKind; coldEligible: boolean; qualifiedCold: boolean;
   result: ResultClass | "INVALID" | "ABANDONED"; heard: string;
-  timingReliable?: boolean; retry?: boolean; disputed?: boolean; unrecognized?: boolean;
+  timingReliable?: boolean; retry?: boolean; disputed?: boolean; unrecognized?: boolean; timeout?: boolean;
 };
 export type AutomaticSession = {
   id: string; startedAt: number; endedAt: number | null; operation: Operation; factIds: string[]; targetCount: number;
@@ -31,6 +32,13 @@ export type AutomaticSession = {
 export type AutomaticProgress = {
   version: 1; learnerId: string; timeZone: string; revision: number; updatedAt: number;
   facts: Record<string, AutomaticFact>; exposures: Exposure[]; events: AttemptEvent[];
+  // Other devices can still append to these rounds. Only completed rounds
+  // belong in the immutable archive.
+  displacedEvents?: AttemptEvent[];
+  archive?: {
+    byFact: Record<string, { checks: number; correct: number; fast: number; latest?: AttemptEvent }>;
+    days: Record<string, number>; answers: number; sessionIds?: string[];
+  };
   completions: { factId: string; familyId: string; answer: number; at: number }[];
   session: AutomaticSession | null; answerExposure: { fact: FactCard; startedAt: number } | null;
 };
@@ -47,16 +55,26 @@ export function familyId(card: FactCard) {
 function isReverse(card: FactCard, id: string) {
   return card.operation !== "sub" && card.a !== card.b && id === `${card.operation}-${card.b}-${card.a}`;
 }
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
 export function practiceDate(at: number, timeZone: string) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  let formatter = dateFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    dateFormatters.set(timeZone, formatter);
+  }
+  return formatter.format(at);
 }
 function emptyFact(card: FactCard): AutomaticFact {
   return { id: card.id, familyId: familyId(card), stage: "UNASSESSED", dueAt: null, intervalLevel: 0, coldStreak: 0, coldDates: [], firstColdAt: null, lastColdAt: null, lastColdDate: null, everVerifiedAutomatic: false, latest: null, pendingRetry: null, trainingSince: null };
 }
 function copy(progress: AutomaticProgress, now: number) {
-  const next: AutomaticProgress = JSON.parse(JSON.stringify(progress));
-  next.updatedAt = now; next.revision += 1;
-  return next;
+  // Historical records are immutable. Copy only the branches a transition writes.
+  return { ...progress, session: progress.session ? { ...progress.session } : null, updatedAt: now, revision: progress.revision + 1 };
+}
+function editFact(next: AutomaticProgress, id: string) {
+  const fact = { ...next.facts[id] };
+  next.facts = { ...next.facts, [id]: fact };
+  return fact;
 }
 export function createAutomaticProgress(learnerId: string, cards: FactCard[], legacy: Record<string, CardState> = {}, timeZone = "UTC", clock: Clock = Date.now): AutomaticProgress {
   const now = clock();
@@ -84,43 +102,61 @@ export function startAutomaticSession(progress: AutomaticProgress, options: { id
   if (progress.session && progress.session.status !== "ended") return resumeAutomaticSession(progress, clock);
   const next = copy(progress, clock());
   const ids = options.cards.map(card => card.id);
+  next.facts = { ...progress.facts };
   for (const card of options.cards) next.facts[card.id] ??= emptyFact(card);
   const order = [...ids];
   for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
   next.session = { id: options.id, startedAt: clock(), endedAt: null, operation: options.operation, factIds: ids, targetCount: options.targetCount, counts: {}, fastStreaks: {}, active: [], finished: [], allocationPosition: 0, coverageOrder: order, presentedCount: 0, gradedCount: 0, current: null, status: "active" };
   return next;
 }
-export function coldEligible(progress: AutomaticProgress, card: FactCard, now: number) {
-  const fact = progress.facts[card.id];
-  if (!fact || fact.dueAt === null || fact.dueAt > now) return false;
+function dueForCheck(fact: AutomaticFact | undefined, now: number) {
+  return fact?.dueAt != null && fact.dueAt <= now + C.dailyToleranceMs;
+}
+function coldEligibility(progress: AutomaticProgress, now: number) {
   const date = practiceDate(now, progress.timeZone);
-  if (progress.answerExposure?.fact.id === card.id) return false;
-  if (progress.exposures.some(e => e.factId === card.id && (now - e.at < C.minimumColdGapMs || e.date === date))) return false;
-  // Carry recent priming across reloads/session boundaries, but yesterday's
-  // last answer must not force a warm-up before today's first cold check.
-  // Reversed prompts are independent, including when they share an answer.
-  return !progress.completions.slice(-C.recentAnswerPrimingWindow).some(e => now - e.at < C.minimumColdGapMs && e.answer === answer(card) && !isReverse(card, e.factId));
+  // Scan once per selection. Yesterday's final prompt, its completion and the
+  // due time all use the same tolerance, including across session boundaries.
+  const exposed = new Set<string>();
+  if (progress.answerExposure) exposed.add(progress.answerExposure.fact.id);
+  for (const e of progress.exposures) {
+    if (now - e.at < minimumColdGapMs || e.date === date) exposed.add(e.factId);
+  }
+  const recent = progress.completions.slice(-C.recentAnswerPrimingWindow).filter(e => now - e.at < minimumColdGapMs);
+  return (card: FactCard) => dueForCheck(progress.facts[card.id], now) && !exposed.has(card.id)
+    && !recent.some(e => e.answer === answer(card) && !isReverse(card, e.factId));
+}
+export function coldEligible(progress: AutomaticProgress, card: FactCard, now: number) {
+  return coldEligibility(progress, now)(card);
+}
+export function unrelatedCount(progress: AutomaticProgress, card: FactCard, retry: Retry, end: number) {
+  let count = retry.archivedUnrelated ?? 0;
+  for (let i = retry.afterCompletion; i < end && count < retry.minimumUnrelatedQuestions; i++) {
+    const e = progress.completions[i];
+    if (e.at >= retry.anchorAt && e.factId !== card.id && (e.answer !== answer(card) || isReverse(card, e.factId))) count++;
+  }
+  return count;
 }
 export function retryEligible(progress: AutomaticProgress, card: FactCard, now: number) {
   const retry = progress.facts[card.id]?.pendingRetry;
   if (!retry) return true;
   if (now - retry.anchorAt < retry.minimumElapsedMs) return false;
-  const unrelated = progress.completions.slice(retry.afterCompletion).filter(e => e.at >= retry.anchorAt && e.factId !== card.id && (e.answer !== answer(card) || isReverse(card, e.factId)));
-  return unrelated.length >= retry.minimumUnrelatedQuestions;
+  return unrelatedCount(progress, card, retry, progress.completions.length) >= retry.minimumUnrelatedQuestions;
 }
 export function selectNextQuestion(progress: AutomaticProgress, enabled: FactCard[], clock: Clock = Date.now, random = Math.random): Selection {
   const now = clock(), session = progress.session;
   if (!session || session.status === "ended") return { kind: "none", reason: "Start a new session to practice.", nextUsefulAt: null };
   if (session.current) return { kind: "none", reason: "Finish or skip the current question first.", nextUsefulAt: null };
   if (session.gradedCount >= session.targetCount) return { kind: "none", reason: "Your selected practice size is complete.", nextUsefulAt: null };
-  const cards = enabled.filter(card => session.factIds.includes(card.id));
+  const selected = new Set(session.factIds), finished = new Set(session.finished);
+  const cards = enabled.filter(card => selected.has(card.id));
   // Spacing guides the preferred queue; it never prevents optional practice.
-  const available = cards.filter(card => !session.finished.includes(card.id));
+  const available = cards.filter(card => !finished.has(card.id));
   const last = progress.exposures.filter(e => e.kind === "prompt").at(-1);
   // A fresh later visit is not adjacent to yesterday's last question.
-  const adjacent = last && now - last.at < C.minimumColdGapMs ? last : null;
+  const adjacent = last && now - last.at < minimumColdGapMs ? last : null;
   const guards = (card: FactCard) => !adjacent || card.id !== adjacent.factId;
-  const due = available.filter(card => coldEligible(progress, card, now) && guards(card));
+  const eligible = coldEligibility(progress, now);
+  const due = available.filter(card => eligible(card) && guards(card));
   const reservedFacts = new Set(due.map(card => card.id));
   const waiting = available.filter(card => progress.facts[card.id]?.stage === "TRAINING" && !reservedFacts.has(card.id));
   const active = session.active.filter(id => waiting.some(card => card.id === id));
@@ -143,7 +179,8 @@ export function selectNextQuestion(progress: AutomaticProgress, enabled: FactCar
   }
   training.sort((a, b) => (progress.facts[a.id].pendingRetry?.anchorAt ?? trainingAge(a)) - (progress.facts[b.id].pendingRetry?.anchorAt ?? trainingAge(b)) || (tie.get(a.id)! - tie.get(b.id)!));
   checks.sort((a, b) => progress.facts[a.id].dueAt! - progress.facts[b.id].dueAt! || (tie.get(a.id)! - tie.get(b.id)!));
-  assessments.sort((a, b) => session.coverageOrder.indexOf(a.id) - session.coverageOrder.indexOf(b.id));
+  const rank = new Map(session.coverageOrder.map((id, i) => [id, i]));
+  assessments.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
   // Avoid ordered runs such as 3×3, 3×4, 3×5, while preserving the
   // scheduler's training/check allocation and every eligibility guard.
   const lastCards = progress.completions.slice(-2).map(e => ({ id: e.factId, answer: e.answer, parts: e.factId.split("-") }));
@@ -158,9 +195,21 @@ export function selectNextQuestion(progress: AutomaticProgress, enabled: FactCar
   };
   const mix = (pool: FactCard[]) => [...pool.filter(c => !predictable(c)), ...pool.filter(predictable)];
   training = mix(training); checks = mix(checks); assessments = mix(assessments);
-  const check = checks[0] ?? assessments[0];
-  const preferred = C.allocation[session.allocationPosition % C.allocation.length];
-  const chosen = preferred === "TRAINING" ? training[0] ?? check : check ?? training[0];
+  // Reserve new-fact slots even with a full review backlog. If there are no
+  // weak facts, introduce more new material after the opening due check.
+  const position = session.allocationPosition % C.allocation.length;
+  const preferred = C.allocation[position];
+  const variety = () => {
+    const maintenance = checks.filter(c => progress.facts[c.id].stage === "MAINTENANCE");
+    // With no due maintenance, give a randomly selected unseen fact the slot
+    // before drawing another familiar question from the regular queues.
+    const pool = maintenance.length ? maintenance : assessments.length ? assessments : [...checks, ...training];
+    return mix(pool.sort((a, b) => tie.get(a.id)! - tie.get(b.id)!))[0];
+  };
+  const chosen = preferred === "NEW" ? assessments[0] ?? checks[0] ?? training[0]
+    : preferred === "CHECK" ? checks[0] ?? assessments[0] ?? training[0]
+    : preferred === "VARIETY" ? variety()
+    : training[0] ?? (position === 0 ? checks[0] : assessments[0]) ?? checks[0] ?? assessments[0];
   if (chosen) return { kind: "question", fact: chosen, attemptKind: checks.includes(chosen) ? "check" : assessments.includes(chosen) ? "assessment" : "training" };
   // Keep every selected fact available, even immediately after a correct answer,
   // before a retry is due, or after mastery. Rotate when possible, but a one-fact
@@ -187,29 +236,32 @@ export function presentQuestion(progress: AutomaticProgress, selection: Extract<
   const fact = next.facts[selection.fact.id];
   s.active = s.active.filter(key => next.facts[key].stage === "TRAINING" && !s.finished.includes(key));
   if (selection.attemptKind === "training" && !s.active.includes(fact.id) && s.active.length < C.activeTrainingPromptLimit) s.active.push(fact.id);
-  next.exposures.push({ factId: fact.id, familyId: fact.familyId, answer: answer(selection.fact), at: now, date: practiceDate(now, next.timeZone), kind: "prompt", presentationId: id });
+  next.exposures = [...progress.exposures, { factId: fact.id, familyId: fact.familyId, answer: answer(selection.fact), at: now, date: practiceDate(now, next.timeZone), kind: "prompt", presentationId: id }];
   return next;
 }
 export type AttemptInput = { presentationId: string; correct: boolean; responseMs: number; assisted?: boolean; firstAnswerCorrect?: boolean; timeout?: boolean; invalid?: boolean; abandoned?: boolean; heard?: string; timingReliable?: boolean; retry?: boolean; disputed?: boolean; unrecognized?: boolean; confirmedWrong?: boolean };
 export function applyAttemptResult(progress: AutomaticProgress, input: AttemptInput, clock: Clock = Date.now): AutomaticProgress {
   const session = progress.session, presentation = session?.current;
   if (!session || session.status === "ended" || !presentation || presentation.id !== input.presentationId || progress.events.some(e => e.id === input.presentationId)) return progress;
-  const now = clock(), next = copy(progress, now), s = next.session!, fact = next.facts[presentation.fact.id];
+  const now = clock(), next = copy(progress, now), s = next.session!, fact = editFact(next, presentation.fact.id);
   const invalid = input.invalid || input.unrecognized || input.disputed || !Number.isFinite(input.responseMs) || input.responseMs < 0;
   const result = invalid ? "INVALID" : input.abandoned ? "ABANDONED" : classifyResult(input);
   const event: AttemptEvent = { id: presentation.id, learnerId: next.learnerId, sessionId: s.id, factId: fact.id, familyId: fact.familyId, answer: answer(presentation.fact), presentedAt: presentation.presentedAt, completedAt: now, responseMs: Number.isFinite(input.responseMs) ? Math.max(0, input.responseMs) : 0, correct: input.correct, firstAnswerCorrect: input.firstAnswerCorrect ?? input.correct, assisted: Boolean(input.assisted), kind: presentation.kind, coldEligible: presentation.coldEligible, qualifiedCold: presentation.coldEligible && !input.assisted && !invalid && !input.abandoned, result, heard: input.heard ?? "" };
-  next.events.push(event); s.current = null;
+  next.events = [...progress.events, event]; s.current = null;
   if (input.timingReliable === false) event.timingReliable = false;
   if (input.retry) event.retry = true;
+  if (input.timeout) event.timeout = true;
   if (input.disputed) event.disputed = true;
   if (input.unrecognized) event.unrecognized = true;
   if (event.timingReliable === false || event.retry || event.disputed) event.qualifiedCold = false;
   if (result === "INVALID" || result === "ABANDONED") return next;
-  s.counts[fact.id] = (s.counts[fact.id] ?? 0) + 1; s.gradedCount++;
-  next.completions.push({ factId: fact.id, familyId: fact.familyId, answer: event.answer, at: now });
+  s.counts = { ...s.counts, [fact.id]: (s.counts[fact.id] ?? 0) + 1 }; s.gradedCount++;
+  next.completions = [...progress.completions, { factId: fact.id, familyId: fact.familyId, answer: event.answer, at: now }];
   // An explicit wrong grade is usable even if its response time is unknown.
   if (event.retry || (event.timingReliable === false && !(input.confirmedWrong && !input.correct))) return next;
   fact.latest = event;
+  s.fastStreaks = { ...s.fastStreaks };
+  s.finished = [...s.finished];
   if (result !== "FAST_CORRECT") {
     s.finished = s.finished.filter(id => id !== fact.id);
     fact.stage = "TRAINING"; fact.trainingSince ??= now;
@@ -220,7 +272,7 @@ export function applyAttemptResult(progress: AutomaticProgress, input: AttemptIn
   } else if (event.qualifiedCold) {
     const date = practiceDate(now, next.timeZone);
     if (fact.lastColdDate !== date) {
-      fact.coldStreak++; fact.coldDates.push(date); fact.firstColdAt ??= now; fact.lastColdAt = now; fact.lastColdDate = date;
+      fact.coldStreak++; fact.coldDates = [...fact.coldDates, date]; fact.firstColdAt ??= now; fact.lastColdAt = now; fact.lastColdDate = date;
       fact.intervalLevel = Math.min(fact.intervalLevel + 1, C.crossDayIntervalsDays.length - 1);
       fact.dueAt = now + C.crossDayIntervalsDays[fact.intervalLevel] * DAY;
       const verified = fact.coldStreak >= C.coldSuccessesRequiredForVerification && new Set(fact.coldDates).size >= C.coldSuccessesRequiredForVerification && now - fact.firstColdAt >= C.minimumVerificationSpanMs;
@@ -242,15 +294,15 @@ export function applyAttemptResult(progress: AutomaticProgress, input: AttemptIn
 export function beginAnswerExposure(progress: AutomaticProgress, card: FactCard, clock: Clock = Date.now) {
   const now = clock(), next = copy(progress, now);
   next.answerExposure = { fact: card, startedAt: now };
-  next.exposures.push({ factId: card.id, familyId: familyId(card), answer: answer(card), at: now, date: practiceDate(now, next.timeZone), kind: "answer" });
+  next.exposures = [...progress.exposures, { factId: card.id, familyId: familyId(card), answer: answer(card), at: now, date: practiceDate(now, next.timeZone), kind: "answer" }];
   return next;
 }
 export function endAnswerExposure(progress: AutomaticProgress, clock: Clock = Date.now) {
   if (!progress.answerExposure) return progress;
   const now = clock(), next = copy(progress, now), card = next.answerExposure!.fact;
-  next.exposures.push({ factId: card.id, familyId: familyId(card), answer: answer(card), at: now, date: practiceDate(now, next.timeZone), kind: "answer" });
-  const fact = next.facts[card.id];
-  if (fact.pendingRetry) { fact.pendingRetry.anchorAt = now; fact.pendingRetry.afterCompletion = next.completions.length; }
+  next.exposures = [...progress.exposures, { factId: card.id, familyId: familyId(card), answer: answer(card), at: now, date: practiceDate(now, next.timeZone), kind: "answer" }];
+  const fact = editFact(next, card.id);
+  if (fact.pendingRetry) fact.pendingRetry = { ...fact.pendingRetry, anchorAt: now, afterCompletion: next.completions.length, archivedUnrelated: 0 };
   next.answerExposure = null;
   return next;
 }
@@ -275,18 +327,34 @@ export function getProgressSummary(progress: AutomaticProgress, cards: FactCard[
   const now = clock(), ids = new Set(cards.map(card => card.id));
   const facts = cards.map(card => progress.facts[card.id] ?? emptyFact(card));
   const count = (stage: LearningStage) => facts.filter(f => f.stage === stage).length;
-  const cold = progress.events.filter(e => ids.has(e.factId) && e.qualifiedCold);
+  let coldChecks = 0, coldCorrect = 0, coldFast = 0;
+  for (const id of ids) {
+    const archived = progress.archive?.byFact[id];
+    if (archived) {
+      coldChecks += archived.checks;
+      coldCorrect += archived.correct;
+      coldFast += archived.fast;
+    }
+  }
+  for (const e of progress.displacedEvents?.length ? [...progress.displacedEvents, ...progress.events] : progress.events) {
+    if (!e.qualifiedCold || !ids.has(e.factId)) continue;
+    coldChecks++;
+    if (e.correct && e.firstAnswerCorrect) coldCorrect++;
+    if (e.result === "FAST_CORRECT") coldFast++;
+  }
   const verified = count("MAINTENANCE");
-  // Display progress independently from later cold-check verification. A correct
-  // first answer earns half credit, with the other half proportional to speed.
-  // Use each fact once so repeating one easy fact cannot inflate whole-deck progress.
+  // Each ordered fact earns up to 500 for accuracy, 400 for speed and 100
+  // for sustained recall. Reserve the final step for verified mastery.
   const credits = facts.map(fact => {
     const attempt = fact.latest;
     if (!attempt || !attempt.correct || !attempt.firstAnswerCorrect || attempt.assisted ||
       !["FAST_CORRECT", "SLOW_CORRECT", "VERY_SLOW_CORRECT"].includes(attempt.result)) return 0;
-    return 500 + 500 * Math.min(1, C.automaticityTargetMs / Math.max(C.automaticityTargetMs, attempt.responseMs));
+    const speed = Math.min(1, C.automaticityTargetMs / Math.max(C.automaticityTargetMs, attempt.responseMs));
+    const recall = fact.stage === "MAINTENANCE" ? 1
+      : Math.min(fact.coldStreak, C.coldSuccessesRequiredForVerification - 1) / C.coldSuccessesRequiredForVerification;
+    return 500 + 400 * speed + (attempt.result === "FAST_CORRECT" ? 100 * recall : 0);
   });
-  const fullCredit = credits.length > 0 && credits.every(credit => credit === 1000);
+  const fullCredit = credits.length > 0 && verified === credits.length && credits.every(credit => credit === 1000);
   const score = credits.length ? Math.min(fullCredit ? 1000 : 999, Math.round(credits.reduce((sum, credit) => sum + credit, 0) / credits.length)) : 0;
-  return { total: cards.length, unassessed: count("UNASSESSED"), assessed: cards.length - count("UNASSESSED"), training: count("TRAINING"), verifying: count("VERIFYING"), verified, due: facts.filter(f => f.dueAt !== null && f.dueAt <= now).length, everVerified: facts.filter(f => f.everVerifiedAutomatic).length, coldChecks: cold.length, coldCorrectPercent: cold.length ? Math.round(cold.filter(e => e.correct && e.firstAnswerCorrect).length / cold.length * 100) : null, coldAutomaticPercent: cold.length ? Math.round(cold.filter(e => e.result === "FAST_CORRECT").length / cold.length * 100) : null, score };
+  return { total: cards.length, unassessed: count("UNASSESSED"), assessed: cards.length - count("UNASSESSED"), training: count("TRAINING"), verifying: count("VERIFYING"), verified, due: facts.filter(f => dueForCheck(f, now)).length, everVerified: facts.filter(f => f.everVerifiedAutomatic).length, coldChecks, coldCorrectPercent: coldChecks ? Math.round(coldCorrect / coldChecks * 100) : null, coldAutomaticPercent: coldChecks ? Math.round(coldFast / coldChecks * 100) : null, score };
 }

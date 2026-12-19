@@ -12,6 +12,10 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root, "lib/numbe
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: parser.exports });
 const speech = { exports: {} };
+const metrics = { exports: {} };
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root, "lib/practice-metrics.ts"), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: metrics.exports, require: () => ({ AUTOMATICITY_CONFIG: { automaticityTargetMs: 1500 } }) });
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root, "lib/speech-results.ts"), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: speech.exports, require: () => parser.exports });
@@ -48,6 +52,8 @@ function harness() {
     answerFor: () => 28,
     setListenState: value => statuses.push(value),
     parseSpokenNumber: parser.exports.parseSpokenNumber,
+    isNumberPrefix: parser.exports.isNumberPrefix,
+    responseSeconds: metrics.exports.responseSeconds,
     normalizeSpokenPhrase: parser.exports.normalizeSpokenPhrase,
     readNumberResult: speech.exports.readNumberResult,
     addNumberHints: speech.exports.addNumberHints,
@@ -89,7 +95,7 @@ function harness() {
 test("startup delay does not consume the five-second answer window", () => {
   const h = harness(); h.clock(1800); h.startAudio();
   assert.equal(h.context.questionStartRef.current, 1800);
-  h.clock(2000); h.result("six"); h.expire(); assert.equal(h.answers[0][3], 200);
+  h.clock(2000); h.result("six", true); assert.equal(h.answers[0][3], 200);
 });
 
 test("slow first-question history saving finishes before reveal and cannot inflate response time", () => {
@@ -153,6 +159,58 @@ test("number engine flushes timing at deadline even with an interim number", () 
   assert.equal(h.answers[0][3],3100);
 });
 
+test("a number begun at 4.8s can finish at 5.1s with no earlier transcript, even without a volume event", () => {
+  for (const audible of [true, false]) {
+    const h = harness(); h.recognition.usesWordTiming = true;
+    let stops = 0; h.recognition.stop = () => { stops++; };
+    h.startAudio(); h.advance(4800);
+    if (audible) h.recognition.onsoundstart();
+    h.advance(5000);
+    assert.equal(h.answers.length, 0);
+    assert.equal(stops, audible ? 0 : 1);
+    h.advance(5100);
+    h.recognition.onresult({ results: [{0:{transcript:"six"},length:1,isFinal:true}], speechStartedAt:4800 });
+    assert.deepEqual(h.answers[0].slice(1), ["six",6,4800,true]);
+    h.advance(11000); assert.equal(h.answers.length,1);
+  }
+});
+
+test("finishing an ongoing answer never gives credit for speech begun after the deadline", () => {
+  const h=harness();h.recognition.usesWordTiming=true;
+  h.startAudio();h.advance(4800);h.recognition.onsoundstart();
+  h.advance(5800);
+  h.recognition.onresult({results:[{0:{transcript:"six"},length:1,isFinal:true}],speechStartedAt:5200});
+  assert.deepEqual(h.answers[0].slice(1), ["No answer within 5 seconds",null,5000]);
+  h.result("six",true);h.advance(10000);assert.equal(h.answers.length,1);
+});
+
+test("browser waits for 'twenty eight' instead of grading 'twenty' at five seconds", () => {
+  for (const local of [false, true]) {
+    const h=harness(); h.context.localSpeechReadyRef.current=local; h.context.listen({id:"near-deadline"});
+    h.startAudio();h.advance(4600);h.recognition.onspeechstart();
+    h.advance(4850);h.result("twenty");h.advance(5000);
+    assert.equal(h.answers.length,0);assert.equal(h.feedback.at(-1),null);
+    h.advance(5250);h.result("twenty eight",true);
+    assert.deepEqual(h.answers[0].slice(1),["twenty eight",28,4600,true]);
+    h.advance(11000);assert.equal(h.answers.length,1);
+  }
+});
+
+test("a matching provisional prefix cannot flash correct for a different completed number", () => {
+  const h=harness(); h.context.answerFor=()=>20; h.startAudio();
+  h.advance(700); h.recognition.onspeechstart(); h.result("twenty");
+  assert.equal(h.feedback.at(-1),null);
+  h.advance(1150); h.result("twenty eight",true);
+  assert.deepEqual(h.answers[0].slice(1),["twenty eight",28,700,true]);
+});
+
+test("the grace period is bounded even for an engine that never finishes", () => {
+  const h=harness(); h.startAudio(); h.advance(4900); h.recognition.onspeechstart(); h.result("one");
+  h.advance(9099); assert.equal(h.answers.length,0);
+  h.advance(9100); assert.deepEqual(h.answers[0].slice(1),["one",null,4900,true,"unrecognized"]);
+  h.advance(9300); h.result("one oh eight",true); assert.equal(h.answers.length,1);
+});
+
 test("missing or zero word timing keeps the answer but excludes estimated duration from scoring", () => {
   for (const onset of [undefined,1000,1005]) {
     const h = harness(); h.recognition.usesWordTiming = true;
@@ -187,6 +245,22 @@ test("both engines wait for audio capture before revealing the question or timin
       h.clock(1900); h.recognition.onsoundstart(); h.recognition.onspeechstart();
       h.clock(2000); h.recognition.onspeechend(); h.result(word, true);
       assert.equal(h.answers[0][2], expected); assert.equal(h.answers[0][3], 600);
+    }
+  }
+});
+
+test("confirmed short answers are immediate across engines, even when an interim prefix is ambiguous", () => {
+  for (const engine of ["numbers","local","browser"]) {
+    for (const [word,expected] of [["two",2],["four",4],["six",6],["eight",8],["ten",10],["forty",40]]) {
+      const h=harness(); h.context.localSpeechReadyRef.current=engine==="local";
+      h.context.answerFor=()=>expected; h.context.listen({id:"confirmed-short"});
+      h.recognition.usesWordTiming=engine==="numbers"; h.startAudio(); h.advance(725);
+      if(engine!=="numbers") h.recognition.onspeechstart();
+      h.advance(875); h.result(word); assert.equal(h.answers.length,0);
+      h.advance(1000);
+      h.recognition.onresult({results:[{0:{transcript:word},isFinal:true,length:1}],speechStartedAt:engine==="numbers"?725:undefined});
+      assert.deepEqual(h.answers[0].slice(1),[word,expected,725,true]);
+      assert.equal(h.context.performance.now(),1000);
     }
   }
 });
@@ -320,14 +394,15 @@ test("browser fallback uses remote recognition unless its native local pack is e
   h.context.listen({ id: "browser" });
   assert.equal(h.recognition.processLocally, undefined);
 });
-test("partial eight is retained and timed from speech onset", () => {
+test("partial eight is retained for review and timed from speech onset when there is no final result", () => {
   const h = harness(); h.startAudio(); h.clock(600); h.recognition.onspeechstart();
   h.clock(900); h.result("eight"); h.expire();
-  assert.equal(h.answers[0][2], 8); assert.equal(h.answers[0][3], 600);
+  assert.equal(h.answers.length,0); h.recognition.onend();
+  assert.deepEqual(h.answers[0].slice(1), ["eight", null, 600, true, "unrecognized"]);
 });
-test("recognition end finalizes partial numbers without waiting for the deadline", () => {
+test("recognition end offers review for a provisional number instead of guessing a grade", () => {
   const h = harness(); h.startAudio(); h.clock(700); h.result("ate"); h.recognition.onend();
-  assert.equal(h.answers[0][2], 8); assert.equal(h.answers.length, 1);
+  assert.deepEqual(h.answers[0].slice(1), ["ate", null, 0, false, "unrecognized"]); assert.equal(h.answers.length, 1);
 });
 
 test("empty recognition restarts within the original deadline and can hear ten or forty", () => {
@@ -354,7 +429,7 @@ test("empty recovery is bounded and does not extend the five-second timeout", ()
 test("empty final transcript does not erase an already recognized number", () => {
   const h = harness(); h.startAudio(); h.clock(800); h.result("forty");
   h.result("", true); h.recognition.onend();
-  assert.equal(h.answers[0][2], 40); assert.equal(h.answers[0][3], 800);
+  assert.deepEqual(h.answers[0].slice(1), ["forty", null, 0, false, "unrecognized"]);
 });
 
 test("speech boundaries do not stop recognition or truncate a completed number", () => {
@@ -590,6 +665,7 @@ test("practice feedback uses the inclusive 1.5-second cutoff and correct colors"
     const timers = [];
     const context = {
       useCallback: fn => fn, answerHandledRef: { current: false },
+      responseSeconds: metrics.exports.responseSeconds,
       preferences: {showTimes:false,successSound:false}, retryRef:{current:retry}, beforeAnswerRef:{current:null},
       AUTOMATICITY_CONFIG: {automaticityTargetMs:1500},
       automaticityRef: {current:{session:{current:{id:"presentation",fact:{id:"test"}}}}},
@@ -607,7 +683,7 @@ test("practice feedback uses the inclusive 1.5-second cutoff and correct colors"
     context.respond({ id: "test", a: 3, b: 5, operation: "add" }, parsed === null ? "" : String(parsed), parsed, elapsed, reliable);
     assert.ok(feedback.text.startsWith(label));
     assert.equal(feedback.tone, tone);
-    assert.ok(feedback.text.includes(`${(elapsed / 1000).toFixed(2)} seconds`));
+    assert.ok(feedback.text.includes(`${elapsed === 1501 ? "1.501" : (elapsed / 1000).toFixed(2)} seconds`));
     assert.equal(feedback.text.includes("(estimated)"), !reliable);
     if (tone === "wrong") assert.equal(feedback.correctAnswer, 8);
     assert.equal(waitingForNext, parsed !== 8);

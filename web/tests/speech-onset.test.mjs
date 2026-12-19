@@ -50,3 +50,13 @@ test("silence and constant noise never supply a measured response time", () => {
   r.sound(0, 3, .02);
   assert.equal(r.resolve(.12, 1.5), undefined);
 });
+
+test("a short syllable after 4.8s of silence retains its onset at both capture rates", () => {
+  for(const rate of [16000,48000]) {
+    const samples = new Float32Array(rate*5).fill(.0001);
+    samples.fill(.05,Math.round(rate*4.8),Math.round(rate*4.95));
+    const onset = new compiled.exports.SpeechOnset();
+    onset.add(samples,rate);
+    assert.equal(onset.resolve(4.82,4.95),4.8);
+  }
+});

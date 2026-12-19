@@ -1,12 +1,9 @@
 import type { AutomaticProgress } from "../lib/automaticity";
-import { rewardProgress, roundHighlights } from "../lib/learning-rewards";
+import { newRoundRewards, roundHighlights } from "../lib/learning-rewards";
 
 export function RoundHighlights({ progress, sessionId }: { progress: AutomaticProgress; sessionId: string }) {
   const gains = roundHighlights(progress, sessionId);
-  const earned = rewardProgress(progress);
-  const before = rewardProgress({ ...progress, events: progress.events.filter(e => e.sessionId !== sessionId) });
-  // Mastery uses lifetime state; do not claim a new mastery reward without a baseline.
-  const newRewards = earned.filter((r, i) => r.metric !== "mastered" && r.unlocked && !before[i].unlocked);
+  const newRewards = newRoundRewards(progress, sessionId);
   const messages = [
     gains.remembered && { icon: "★", title: `${gains.remembered} remembered later`, text: "Different facts recalled quickly on valid spaced checks." },
     gains.recovered && { icon: "↗", title: `${gains.recovered} difficult facts answered`, text: "Your first answer was correct on facts you missed before this round." },

@@ -24,7 +24,8 @@ export function rememberUploadedSessions(studentId: string, ids: string[]) {
   if(typeof localStorage === "undefined")return;
   const uploaded = uploadedSessions(studentId);
   ids.forEach((id) => uploaded.add(id));
-  localStorage.setItem(`math-facts-uploaded:${studentId}`, JSON.stringify([...uploaded]));
+  try { localStorage.setItem(`math-facts-uploaded:${studentId}`, JSON.stringify([...uploaded])); }
+  catch { /* The new outbox acknowledges writes in IndexedDB, independently of this legacy marker. */ }
 }
 
 export function mergePendingSessions(studentId: string, local: CloudSession[], cloud: CloudSession[]) {
@@ -48,7 +49,7 @@ export async function saveVoiceMapping(client: SupabaseClient, studentId: string
   if (error) throw error;
 }
 
-export async function loadCloudProgress(client: SupabaseClient, studentId: string): Promise<CloudProgress | null> {
+export async function loadCloudProgress(client: SupabaseClient, studentId: string, snapshotOnly = false): Promise<CloudProgress | null> {
   if(getAccessToken()) {
     const progress=await accessRequest(`/api/progress?studentId=${encodeURIComponent(studentId)}`);
     rememberUploadedSessions(studentId,progress.sessions.map((s:CloudSession)=>s.id));
@@ -56,8 +57,8 @@ export async function loadCloudProgress(client: SupabaseClient, studentId: strin
   }
   const [{ data: stateRows, error: stateError }, { data: sessionRows, error: sessionError }, { data: attemptRows, error: attemptError }, { data: student, error: schedulerError }] = await Promise.all([
     client.from("card_states").select("*").eq("student_id", studentId),
-    readAllPages((from, to) => client.from("practice_sessions").select("*").eq("student_id", studentId).order("ended_at", { ascending: false }).order("id").range(from, to)),
-    readAllPages((from, to) => client.from("attempts").select("*").eq("student_id", studentId).order("created_at").order("id").range(from, to)),
+    snapshotOnly ? { data: [], error: null } : readAllPages((from, to) => client.from("practice_sessions").select("*").eq("student_id", studentId).order("ended_at", { ascending: false }).order("id").range(from, to)),
+    snapshotOnly ? { data: [], error: null } : readAllPages((from, to) => client.from("attempts").select("*").eq("student_id", studentId).order("created_at").order("id").range(from, to)),
     client.from("students").select("automaticity").eq("id", studentId).single(),
   ]);
   if (stateError || sessionError || attemptError || schedulerError) throw new Error("Progress could not be loaded. Check your connection before practicing on another device.");

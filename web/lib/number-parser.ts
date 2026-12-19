@@ -5,6 +5,12 @@ const ones: Record<number, string> = {
 };
 const tensWords: Record<number, string> = { 2: "twenty", 3: "thirty", 4: "forty", 5: "fifty", 6: "sixty", 7: "seventy", 8: "eighty", 9: "ninety" };
 
+// “One”, “twenty” and “one hundred twenty” can be valid interim numbers
+// while the learner is still saying a different number from our vocabulary.
+export function isNumberPrefix(value: number) {
+  return value === 1 || value === 2 || (value >= 20 && value <= 220 && value % 10 === 0 && value % 100 !== 10);
+}
+
 export const VALID_ANSWERS = new Set<number>();
 for (let a = 0; a <= 9; a += 1) for (let b = 0; b <= 9; b += 1) VALID_ANSWERS.add(a + b);
 for (let a = 2; a <= 15; a += 1) for (let b = 2; b <= 15; b += 1) VALID_ANSWERS.add(a * b);

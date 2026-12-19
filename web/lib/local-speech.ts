@@ -11,6 +11,7 @@ export async function prepareLocalSpeech(
   recognition: LocalSpeechSupport | undefined,
   report: (status: LocalSpeechStatus) => void,
   reportError: (message: string) => void = () => {},
+  installIfMissing = true,
 ): Promise<boolean> {
   reportError("");
   if (!recognition?.available || !recognition.install) {
@@ -22,6 +23,11 @@ export async function prepareLocalSpeech(
     const options = { langs: ["en-US"], processLocally: true };
     const status = await recognition.available(options);
     if (status === "available") { report("ready"); return true; }
+    if (!installIfMissing) {
+      reportError("The saved speech pack is missing. An account owner can download it again.");
+      report("failed");
+      return false;
+    }
     if (status !== "downloadable" && status !== "downloading") {
       report("unsupported"); return false;
     }

@@ -17,8 +17,9 @@ function load(relative) {
   vm.runInNewContext(source, {exports, Date, Intl, require: name => name === 'react' ? React : name === 'react/jsx-runtime' ? jsx : load(path.relative(path.resolve(import.meta.dirname,'..'),path.resolve(path.dirname(file),name+'.ts')))});
   return exports;
 }
-const {roundHighlights, rewardProgress, validateOutfit} = load('lib/learning-rewards.ts');
-const {createAutomaticProgress} = load('lib/automaticity.ts');
+const {roundHighlights, rewardProgress, newRoundRewards, validateOutfit} = load('lib/learning-rewards.ts');
+const {createAutomaticProgress,getProgressSummary} = load('lib/automaticity.ts');
+const {compactProgress} = load('lib/compact-progress.ts');
 const {makeCards} = load('lib/cards.ts');
 const {buildProgressReport} = load('lib/progress-report.ts');
 const {FactMasteryMap} = load('components/fact-mastery-map.tsx');
@@ -111,4 +112,76 @@ test('round summary is honest on empty rounds and announces only new earned acce
   assert.match(renderToStaticMarkup(React.createElement(RoundHighlights,{progress:p,sessionId:'now'})),/Unlocked: Star cap/);
   p.events.push(event('next','mul-2-3',{sessionId:'next',presentedAt:base+2*day,completedAt:base+2*day+1000}));
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(RoundHighlights,{progress:p,sessionId:'next'})),/Unlocked:/);
+});
+
+test('5,050 answers compact to one round with the same rewards, totals and prior-round comparisons', t => {
+  const p = fresh(), cards = makeCards('mul');
+  p.timeZone = 'America/Los_Angeles';
+  p.session = {id:'round-100', status:'ended'};
+  p.sync = {revision:42};
+  for(let i=0; i<5050; i++) {
+    const round = Math.floor(i/50), at = base + round * day + (i%50)*3000;
+    const c = cards[i%cards.length], answer = c.a*c.b;
+    const correct = i%7 !== 0, fast = i%8 !== 0;
+    const e = event(String(i), c.id, {
+      sessionId:'round-'+round, answer, correct, firstAnswerCorrect:correct,
+      result:!correct ? 'WRONG_OR_ASSISTED' : fast ? 'FAST_CORRECT' : 'SLOW_CORRECT',
+      presentedAt:at, completedAt:at+2000, heard:'recognized words '+i, qualifiedCold:i%4===0,
+      responseMs:fast?1100:1900,
+    });
+    p.events.push(e);
+    p.facts[c.id].latest=e;
+    p.exposures.push({factId:c.id,at,answer,kind:'prompt',date:new Date(at).toISOString().slice(0,10)});
+    p.completions.push({factId:c.id,answer,at:at+2000});
+  }
+  const before = JSON.stringify(p), compact = compactProgress(p);
+  t.diagnostic('Scheduler bytes: '+Buffer.byteLength(before)+' before, '+Buffer.byteLength(JSON.stringify(compact))+' after');
+  assert.equal(JSON.stringify(p),before);
+  assert.equal(compact.revision,p.revision);
+  assert.equal(compact.updatedAt,p.updatedAt);
+  assert.deepEqual(compact.sync,p.sync);
+  assert.equal(compact.events.length,50);
+  assert.equal(compact.events.at(-1).heard,'recognized words 5049');
+  assert.equal(compact.archive.answers,5000);
+  assert.equal(compact.archive.sessionIds.length,100);
+  assert.equal(compact.exposures.length,cards.length);
+  assert.ok(compact.completions.length<=12);
+  assert.ok(JSON.stringify(compact).length < before.length/5);
+  assert.deepEqual(plain(compactProgress(compact)),plain(compact));
+  assert.deepEqual(plain(rewardProgress(compact)),plain(rewardProgress(p)));
+  assert.deepEqual(plain(newRoundRewards(compact,p.session.id)),plain(newRoundRewards(p,p.session.id)));
+  assert.deepEqual(plain(roundHighlights(compact,p.session.id)),plain(roundHighlights(p,p.session.id)));
+  assert.deepEqual(plain(getProgressSummary(compact,cards)),plain(getProgressSummary(p,cards)));
+  assert.ok(Object.values(compact.archive.byFact).every(f=>f.latest.heard===''));
+  assert.ok(Object.values(compact.facts).every(f=>!f.latest?.heard));
+});
+
+test('archived totals ignore repeated sessions, duplicates, abandoned prompts and disputed answers', () => {
+  const p = fresh(), good = prior('one','mul-2-3',{qualifiedCold:true});
+  p.events = [good,good,prior('bad','mul-2-3',{result:'ABANDONED'}),prior('disputed','mul-2-3',{disputed:true}),
+    prior('retry','mul-2-3',{retry:true}),prior('unknown','mul-3-2',{unrecognized:true})];
+  p.session = null;
+  const archive = compactProgress(p);
+  assert.equal(archive.archive.answers,2);
+  assert.equal(archive.archive.byFact['mul-2-3'].latest.id,'one');
+  assert.equal(archive.archive.byFact['mul-2-3'].fast,1);
+  assert.equal(archive.archive.byFact['mul-3-2'],undefined);
+  assert.deepEqual(plain(compactProgress({...archive,events:p.events})),plain(archive));
+  const rotated = compactProgress({...archive,events:Array.from({length:300},(_,i)=>prior('new'+i,'mul-3-2',{sessionId:'s'+i}))});
+  assert.equal(rotated.archive.sessionIds.length,256);
+  assert.equal(rotated.archive.sessionIds[0],'s44');
+  assert.equal(rotated.archive.sessionIds.at(-1),'s299');
+});
+
+test('archived local-day practice combines with a new session without repeatedly announcing old rewards', () => {
+  const p=fresh();
+  p.session={id:'now',status:'active'};
+  p.events=Array.from({length:9},(_,i)=>prior('old'+i,'mul-2-3',{completedAt:base+day+i}));
+  p.events.push(event('last','mul-3-2',{presentedAt:base+day+100}));
+  const compact=compactProgress(p);
+  assert.equal(rewardProgress(compact)[1].current,1);
+  assert.deepEqual(plain(newRoundRewards(compact,'now').map(r=>r.name)),['Star cap']);
+  const later=compactProgress({...compact,session:{id:'next'},events:[...compact.events,event('new','mul-2-3',{sessionId:'next',presentedAt:base+2*day,completedAt:base+2*day+1000})]});
+  assert.equal(newRoundRewards(later,'next').length,0);
+  assert.equal(roundHighlights(later,'next').explored,0);
 });

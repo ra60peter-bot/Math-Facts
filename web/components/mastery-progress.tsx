@@ -20,7 +20,7 @@ export function MasteryProgress({ score, subject, studentName, factCount, assess
         <span className="mastery-progress-marker" style={{ left: `${value / 10}%` }} />
       </div>
       <div className="mastery-progress-scale" aria-hidden="true"><span>0</span><span>500</span><span>1,000</span></div>
-      <p className="mastery-progress-caption">{assessedCount === 0 ? "Not assessed yet · " : ""}1,000 = all {factCount} subject facts correct within 1.5s.</p>
+      <p className="mastery-progress-caption">{assessedCount === 0 ? "Not assessed yet · " : ""}Earn 1,000 by mastering all {factCount} facts within 1.5s on later checks.</p>
     </div>
   </section>;
 }

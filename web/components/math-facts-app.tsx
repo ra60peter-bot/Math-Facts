@@ -5,7 +5,11 @@ import Link from "next/link";
 import { flushSync } from "react-dom";
 import type { User } from "@supabase/supabase-js";
 import { FactCard, answerFor, makeCards } from "../lib/cards";
-import { loadCloudProgress, loadVoiceMappings, saveVoiceMapping, syncCloudProgress, queueProgressWrite, rememberUploadedSessions, mergePendingSessions } from "../lib/cloud-progress";
+import { loadVoiceMappings, queueProgressWrite, rememberUploadedSessions } from "../lib/cloud-progress";
+import { compactProgress } from "../lib/compact-progress";
+import { PracticeSync } from "../lib/practice-sync";
+import { distinctSessions } from "../lib/progress-checkpoint";
+import { loadPracticeHistory, forgetHistorySession } from "../lib/practice-history";
 import { AUTOMATICITY_CONFIG } from "../lib/automaticity-config";
 import { createAutomaticProgress, startAutomaticSession, resumeAutomaticSession, endAutomaticSession, selectNextQuestion, presentQuestion, applyAttemptResult, beginAnswerExposure, endAnswerExposure, getProgressSummary, pauseAutomaticSession, type AutomaticProgress, type AttemptEvent, type Selection } from "../lib/automaticity";
 import { LocalSpeechStatus, prepareLocalSpeech } from "../lib/local-speech";
@@ -18,12 +22,13 @@ import { SpeechTest } from "./speech-test";
 import { MasteryProgress } from "./mastery-progress";
 import { MicrophoneCheck } from "./microphone-check";
 import { RecentlyDeleted } from "./recently-deleted";
+import { ManagedStudents } from "./managed-students";
 import { BrandLogo } from "./brand-logo";
 import { RoundHighlights } from "./round-highlights";
 import { StudentAvatar } from "./student-avatar";
 import { PracticeDialog } from "./practice-dialog";
-import { defaultPreferences, readPreferences, PREFERENCES_KEY, microphoneConfirmed } from "../lib/practice-preferences";
-import { hasComparableTime, practiceMetrics } from "../lib/practice-metrics";
+import { defaultPreferences, readPreferences, PREFERENCES_KEY, microphoneConfirmed, readVoiceMode, saveVoiceMode } from "../lib/practice-preferences";
+import { hasComparableTime, isCorrectAttempt, isTimeout, practiceMetrics, responseSeconds } from "../lib/practice-metrics";
 import { rankWorstFacts, WORST_FACT_OPTIONS } from "../lib/worst-facts";
 import { CurrentUser } from "./current-user";
 import { HistoryProgress } from "./history-progress";
@@ -33,7 +38,7 @@ import { NumberSpeechRecognition, prepareNumberSpeech } from "../lib/number-spee
 import { needsPersistentNumberAudio, prepareSafariNumberAudio, releaseSafariNumberAudio } from "../lib/safari-number-audio";
 import { HistorySort, historyResult, sortHistoryAttempts } from "../lib/history-sort";
 import { CardState, Operation, TIMEOUT_MS, defaultState, updateCardState } from "../lib/learning";
-import { normalizeSpokenPhrase, parseSpokenNumber } from "../lib/number-parser";
+import { isNumberPrefix, normalizeSpokenPhrase, parseSpokenNumber } from "../lib/number-parser";
 import { hasSupabaseConfig, supabaseBrowser } from "../lib/supabase-browser";
 
 type View = "practice" | "history" | "progress" | "students" | "users" | "microphone";
@@ -45,9 +50,7 @@ type PendingWrong = { card: FactCard; transcript: string; attemptId: string; pre
 type AccountRole = "admin" | "user";
 type AccountProfile = { id: string; email: string; displayName: string | null; role: AccountRole; status: "active" | "blocked" };
 type StudentProfile = { id: string; ownerId: string; name: string; createdAt: string; ownerEmail?: string };
-type AdminSessionSummary = SavedSession & { questions: number; correct: number; averageMs: number };
-type ManagedStudent = { id: string; name: string; createdAt: string; sessions: AdminSessionSummary[]; reportProgress?: Pick<AutomaticProgress, "facts"> | null };
-type ManagedUser = { id: string; email: string; displayName: string | null; role: AccountRole; status: "active" | "blocked"; createdAt: string; students: ManagedStudent[] };
+type ManagedUser = AccountProfile & { studentCount: number; sessionCount: number };
 type LocalUser = { id: string; name: string; createdAt: string };
 const STORAGE_KEY = "math-facts-web-local-progress";
 const VOICE_MAPPINGS_KEY = "math-facts-web-voice-mappings";
@@ -238,8 +241,10 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const [selectedStudentId, setSelectedStudentId] = useState(student?.id ?? "");
   const activeStudent = cloudStudents.find((student) => student.id === selectedStudentId) ?? null;
   const progressOwnerId = cloudUser ? selectedStudentId : (localUserId ?? DEFAULT_LOCAL_USER.id);
-  const progressAccountId = cloudUser ? (activeStudent?.ownerId ?? cloudUser.id) : "";
+  const connected = Boolean(cloudUser);
   const [view, setView] = useState<View>(initialView);
+  const practiceVisible = view === "practice" || view === "history" || view === "progress";
+  const loadFor = !connected || student || practiceVisible ? progressOwnerId : "";
   const [historyLocalUserId, setHistoryLocalUserId] = useState(localUserId ?? "local-default");
   const [preferences, setPreferences] = useState(defaultPreferences);
   const [comfortOpen, setComfortOpen] = useState(false);
@@ -261,9 +266,19 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     sub: new Set(makeCards("sub").map((card) => card.id)),
     mul: new Set(makeCards("mul").map((card) => card.id)),
   }));
-  const [automaticity, setAutomaticity] = useState<AutomaticProgress | null>(null);
+  const [loadedProgress, setAutomaticity] = useState<AutomaticProgress | null>(null);
+  const automaticity = loadedProgress?.learnerId === progressOwnerId ? loadedProgress : null;
+  const syncRef = useRef<PracticeSync | null>(null);
   const automaticityRef = useRef<AutomaticProgress | null>(null);
-  const [progressReady, setProgressReady] = useState(false);
+  const [loaded, setProgressReady] = useState(false);
+  const [retryProgress, setRetryProgress] = useState(0);
+  const progressReady = loaded && Boolean(automaticity);
+  const [historyOwner, setHistoryOwner] = useState("");
+  const [historyError, setHistoryError] = useState("");
+  const [retryHistory, setRetryHistory] = useState(0);
+  const historyLoaded = !connected || historyOwner === progressOwnerId;
+  const [completedRound, setCompletedRound] = useState<SavedSession | null>(null);
+  const [completedSnapshot, setCompletedSnapshot] = useState<AutomaticProgress | null>(null);
   const [syncMessage, setSyncMessage] = useState("");
   const [sessionNotice, setSessionNotice] = useState("");
   const selectionRef = useRef<Extract<Selection, { kind: "question" }> | null>(null);
@@ -271,8 +286,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const recordInvalidRef = useRef<(reason: string) => void>(() => undefined);
   const [, setStates] = useState<Record<string, CardState>>({});
   const [sessions, setSessions] = useState<SavedSession[]>([]);
-  const rankedFacts = useMemo(() => phase === "setup" || phase === "mic-check"
-    ? rankWorstFacts(operation, sessions, automaticity) : [], [phase, operation, sessions, automaticity]);
+  const rankedFacts = useMemo(() => historyLoaded && (phase === "setup" || phase === "mic-check")
+    ? rankWorstFacts(operation, sessions, automaticity) : [], [phase, operation, sessions, automaticity, historyLoaded]);
   const worstFactCount = worstFactCounts[operation];
   const practiceFactIds = worstFactCount === null ? selectedFacts[operation]
     : new Set(rankedFacts.slice(0, worstFactCount).map(item => item.card.id));
@@ -292,13 +307,14 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const numberSpeechActiveRef = useRef(false);
   const localSpeechReadyRef = useRef(false);
   const numberPreparationVersion = useRef(0);
-  const enableNumberSpeech = useCallback(async () => {
+  const enableNumberSpeech = useCallback(async (remember = true) => {
     const version = ++numberPreparationVersion.current;
     setNumberSpeechStatus("loading");
     setNumberSpeechError("");
     try {
       await prepareNumberSpeech();
       if (version !== numberPreparationVersion.current) return;
+      if (remember) saveVoiceMode("numbers");
       numberSpeechActiveRef.current = true;
       localSpeechReadyRef.current = false;
       setNumberSpeechActive(true);
@@ -307,28 +323,53 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
       setLocalSpeechStatus("browser");
     } catch (error) {
       if (version !== numberPreparationVersion.current) return;
+      numberSpeechActiveRef.current = false;
+      setNumberSpeechActive(false);
       setNumberSpeechStatus("failed");
       setNumberSpeechError(error instanceof Error ? error.message : "Could not prepare number recognition.");
       setSpeechSupported(Boolean(window.SpeechRecognition ?? window.webkitSpeechRecognition));
     }
   }, []);
+  const selectBrowserSpeech = useCallback((remember = true) => {
+    numberPreparationVersion.current++;
+    numberSpeechActiveRef.current = false;
+    localSpeechReadyRef.current = false;
+    setNumberSpeechActive(false);
+    setNumberSpeechStatus("idle");
+    setNumberSpeechError("");
+    setLocalSpeechStatus("browser");
+    setSpeechSupported(Boolean(window.SpeechRecognition ?? window.webkitSpeechRecognition));
+    if (remember) saveVoiceMode("browser");
+  }, []);
+  const prepareSpeech = useCallback(async (remember = true) => {
+    const version = ++numberPreparationVersion.current;
+    const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    const ready = await prepareLocalSpeech(Recognition,
+      status => { if (version === numberPreparationVersion.current) setLocalSpeechStatus(status); },
+      message => { if (version === numberPreparationVersion.current) setLocalSpeechError(message); },
+      remember);
+    if (version !== numberPreparationVersion.current) return;
+    if (!ready && !remember) { await enableNumberSpeech(false); return; }
+    localSpeechReadyRef.current = ready;
+    if (ready) {
+      if (remember) saveVoiceMode("local");
+      numberSpeechActiveRef.current = false;
+      setNumberSpeechActive(false);
+      setNumberSpeechStatus("idle");
+      setNumberSpeechError("");
+      setSpeechSupported(true);
+    }
+  }, [enableNumberSpeech]);
+  const needsSpeech = view === "practice" || view === "microphone";
   useEffect(() => {
-    void enableNumberSpeech();
+    if (!needsSpeech) return;
+    const mode = readVoiceMode();
+    if (mode === "browser" && (window.SpeechRecognition ?? window.webkitSpeechRecognition)) selectBrowserSpeech(false);
+    else if (mode === "local") void prepareSpeech(false);
+    else void enableNumberSpeech(false);
     const preparation = numberPreparationVersion;
     return () => { preparation.current++; };
-  }, [enableNumberSpeech]);
-  const localSpeechPreparationRef = useRef<Promise<boolean> | null>(null);
-  const prepareSpeech = useCallback(() => {
-    if (localSpeechPreparationRef.current) return localSpeechPreparationRef.current;
-    const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-    const pending = prepareLocalSpeech(Recognition, setLocalSpeechStatus, setLocalSpeechError).then((ready) => {
-      localSpeechReadyRef.current = ready;
-      if (ready) { numberSpeechActiveRef.current = false; setNumberSpeechActive(false); }
-      return ready;
-    }).finally(() => { localSpeechPreparationRef.current = null; });
-    localSpeechPreparationRef.current = pending;
-    return pending;
-  }, []);
+  }, [needsSpeech, enableNumberSpeech, prepareSpeech, selectBrowserSpeech]);
   const [recognitionFailed, setRecognitionFailed] = useState(false);
   const [questionReady, setQuestionReady] = useState(false);
 
@@ -356,7 +397,14 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   useEffect(() => { void loadStudents(); }, [loadStudents]);
 
   const selectStudent = (studentId: string) => {
-    if (studentId !== selectedStudentId) setProgressReady(false);
+    if (studentId !== selectedStudentId) {
+      setProgressReady(false);
+      automaticityRef.current = null;
+      setAutomaticity(null);
+      setSessions([]);
+      setHistoryOwner("");
+      setCompletedRound(null);
+    }
     setWorstFactCounts({ add: null, sub: null, mul: null });
     setSelectedStudentId(studentId);
     if (cloudUser) localStorage.setItem(`${ACTIVE_STUDENT_KEY}:${cloudUser.id}`, studentId);
@@ -394,46 +442,72 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   }, []);
 
   useEffect(() => {
-    if (!progressOwnerId) return;
     let cancelled = false;
     setProgressReady(false);
     setSyncMessage("");
+    setHistoryOwner("");
+    setHistoryError("");
+    setCompletedRound(null);
+    setCompletedSnapshot(null);
+    automaticityRef.current = null;
+    beforeAnswerRef.current = null;
     selectionRef.current = null;
-    const saved = readProgress(progressOwnerId);
-    const restore = (loaded: Persisted) => {
-      const deck = [...makeCards("add"), ...makeCards("sub"), ...makeCards("mul")];
-      const auto = loaded.automaticity?.version === 1 && loaded.automaticity.learnerId === progressOwnerId
-        ? loaded.automaticity : createAutomaticProgress(progressOwnerId, deck, loaded.states, Intl.DateTimeFormat().resolvedOptions().timeZone);
+    setAutomaticity(null);
+    setSessions([]);
+    attemptsRef.current = [];
+    if (!loadFor) return;
+    const id = loadFor;
+    const saved = readProgress(id);
+    const restore = (data: Persisted) => {
+      if (cancelled) return;
+      const auto = data.automaticity?.learnerId === id
+        ? compactProgress(data.automaticity)
+        : createAutomaticProgress(id, [...makeCards("add"), ...makeCards("sub"), ...makeCards("mul")], data.states, Intl.DateTimeFormat().resolvedOptions().timeZone);
       automaticityRef.current = auto; setAutomaticity(auto);
-      statesRef.current = loaded.states; setStates(loaded.states); setSessions(loaded.sessions);
-      if (auto.session) {
-        setOperation(auto.session.operation); setQuestionCount(auto.session.targetCount);
-        setSelectedFacts(current => ({ ...current, [auto.session!.operation]: new Set(auto.session!.factIds) }));
-      }
-      localStorage.setItem(progressStorageKey(progressOwnerId), JSON.stringify({ ...loaded, automaticity: auto }));
+      statesRef.current = data.states; setStates(data.states); setSessions(data.sessions);
+      setOperation(auto.session?.operation ?? "add"); setQuestionCount(auto.session?.targetCount ?? 50);
+      setWorstFactCounts({ add: null, sub: null, mul: null });
+      setSelectedFacts({
+        add: new Set(auto.session?.operation === "add" ? auto.session.factIds : makeCards("add").map(c => c.id)),
+        sub: new Set(auto.session?.operation === "sub" ? auto.session.factIds : makeCards("sub").map(c => c.id)),
+        mul: new Set(auto.session?.operation === "mul" ? auto.session.factIds : makeCards("mul").map(c => c.id)),
+      });
       setProgressReady(true);
     };
-    voiceMappingsRef.current = readVoiceMappings(progressOwnerId);
+    voiceMappingsRef.current = readVoiceMappings(id);
     const savedMappings = voiceMappingsRef.current;
     const client = supabaseBrowser();
-    if (client && cloudUser && navigator.onLine) {
-      loadCloudProgress(client, progressOwnerId).then((cloud) => {
+    const sync = connected ? new PracticeSync(id, (message, snapshot) => {
+      if (cancelled) return;
+      setSyncMessage(message);
+      if (snapshot && snapshot.learnerId === id && automaticityRef.current?.session?.status === "ended") {
+        automaticityRef.current = snapshot;
+        setAutomaticity(snapshot);
+      }
+    }) : null;
+    syncRef.current = sync;
+    if (sync) {
+      void queueProgressWrite(id, () => sync.open(saved)).then(value => {
         if (cancelled) return;
-        if (!cloud) throw new Error("Progress could not be loaded.");
-        // Local, not-yet-uploaded work survives reload/offline reconnection.
-        const useLocal = saved.automaticity && (!cloud.automaticity || saved.automaticity.updatedAt > cloud.automaticity.updatedAt);
-        restore(useLocal ? { ...saved, sessions: mergePendingSessions(progressOwnerId, saved.sessions, cloud.sessions) } : cloud);
-      }).catch((error) => { if (!cancelled) { setSyncMessage(error instanceof Error ? error.message : "Progress could not be loaded."); } });
-      loadVoiceMappings(client, progressOwnerId).then((cloudMappings) => {
+        restore({ ...value, sessions: value.pending });
+        sync.sync();
+      }).catch(error => { if (!cancelled) setSyncMessage(error instanceof Error ? error.message : "Progress could not be loaded."); });
+      if (client && navigator.onLine) void loadVoiceMappings(client, id).then(cloudMappings => {
         if (cancelled) return;
         const merged = { ...cloudMappings, ...savedMappings };
         voiceMappingsRef.current = merged;
-        localStorage.setItem(voiceMappingsStorageKey(progressOwnerId), JSON.stringify(merged));
+        localStorage.setItem(voiceMappingsStorageKey(id), JSON.stringify(merged));
       }).catch(() => undefined);
-    } else if (!cloudUser || saved.automaticity) restore(saved);
-    else setSyncMessage("Connect to load this student's progress before practicing.");
-    const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-    setSpeechSupported(Boolean(Recognition) || Boolean(window.AudioContext && navigator.mediaDevices?.getUserMedia));
+    } else restore(saved);
+    const reconnect = () => {
+      sync?.sync();
+      setHistoryError("");
+      setRetryHistory(n => n + 1);
+    };
+    const flush = () => sync?.sync();
+    window.addEventListener("online", reconnect);
+    window.addEventListener("pagehide", flush);
+    const interval = sync ? window.setInterval(flush, 30000) : null;
     if ("serviceWorker" in navigator) {
       if (process.env.NODE_ENV === "production") {
         navigator.serviceWorker.register("/sw.js").catch(() => undefined);
@@ -451,39 +525,61 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         }).catch(() => undefined);
       }
     }
-    return () => { cancelled = true; stopListening(); releaseSafariNumberAudio(); if (nextRef.current !== null) window.clearTimeout(nextRef.current); };
-  }, [cloudUser, progressOwnerId, stopListening]);
+    return () => {
+      cancelled = true;
+      sync?.sync();
+      syncRef.current = null;
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("pagehide", flush);
+      if (interval !== null) window.clearInterval(interval);
+      stopListening(); releaseSafariNumberAudio();
+      if (nextRef.current !== null) window.clearTimeout(nextRef.current);
+    };
+  }, [connected, loadFor, stopListening, retryProgress]);
 
-  const saveProgress = useCallback((nextStates: Record<string, CardState>, nextSessions: SavedSession[]) => {
-    if (!progressOwnerId) return;
+  const needsHistory = view === "history" || view === "progress" || worstFactCount !== null;
+  useEffect(() => {
+    if (!connected || !progressReady || !needsHistory || !loadFor || historyLoaded) return;
+    const controller = new AbortController();
+    const sync = syncRef.current;
+    const pending = sync?.pending ?? [];
+    setHistoryError("");
+    void loadPracticeHistory(loadFor, controller.signal).then(records => {
+      if (controller.signal.aborted || sync !== syncRef.current) return;
+      setSessions(current => distinctSessions([...current, ...pending, ...(sync?.pending ?? [])], records));
+      setHistoryOwner(loadFor);
+    }).catch(error => {
+      if (!controller.signal.aborted) setHistoryError(error instanceof Error ? error.message : "Could not load practice history.");
+    });
+    return () => controller.abort();
+  }, [connected, progressReady, loadFor, needsHistory, historyLoaded, retryHistory]);
+
+  const saveProgress = useCallback((nextStates: Record<string, CardState>, nextSessions: SavedSession[], completed?: SavedSession) => {
+    const auto = automaticityRef.current;
+    if (!progressOwnerId || auto?.learnerId !== progressOwnerId) return;
     statesRef.current = nextStates;
     setStates(nextStates);
-    setSessions(nextSessions);
-    localStorage.setItem(progressStorageKey(progressOwnerId), JSON.stringify({ states: nextStates, sessions: nextSessions, automaticity: automaticityRef.current }));
-    const client = supabaseBrowser();
-    if (client && cloudUser && navigator.onLine) {
-      void syncCloudProgress(client, progressOwnerId, progressAccountId, { states: nextStates, sessions: nextSessions, automaticity: automaticityRef.current }).then(() => setSyncMessage("")).catch(() => setSyncMessage("Saved on this device. Cloud sync is pending; reconnect here before switching devices."));
-    } else if (cloudUser) setSyncMessage("Saved on this device. Cloud sync is pending; reconnect here before switching devices.");
-  }, [cloudUser, progressAccountId, progressOwnerId]);
-
-  useEffect(() => {
-    const client = supabaseBrowser();
-    if (!client || !cloudUser || !progressOwnerId) return;
-    const syncWhenOnline = () => {
-      const saved = readProgress(progressOwnerId);
-      void syncCloudProgress(client, progressOwnerId, progressAccountId, saved).then(() => setSyncMessage("")).catch(() => setSyncMessage("Saved on this device. Cloud sync is pending; reconnect here before switching devices."));
-      const mappings = readVoiceMappings(progressOwnerId);
-      void Promise.all(Object.entries(mappings).map(([phrase, answer]) => saveVoiceMapping(client, progressOwnerId, progressAccountId, phrase, answer))).catch(() => undefined);
-    };
-    window.addEventListener("online", syncWhenOnline);
-    return () => window.removeEventListener("online", syncWhenOnline);
-  }, [cloudUser, progressAccountId, progressOwnerId]);
+    if (completed) { setSessions(nextSessions); setCompletedRound(completed); setCompletedSnapshot(auto); }
+    if (connected) {
+      const sync = syncRef.current;
+      if (sync?.id !== progressOwnerId) return;
+      if (completed) setSyncMessage("Saving your round…");
+      sync.save(auto, nextStates, completed);
+    } else {
+      try {
+        localStorage.setItem(progressStorageKey(progressOwnerId), JSON.stringify({ states: nextStates, sessions: nextSessions, automaticity: auto }));
+        setSyncMessage("");
+      } catch { setSyncMessage("Device storage is full. This round is only available on this page."); }
+    }
+  }, [connected, progressOwnerId]);
 
   const persistAutomaticity = useCallback((next: AutomaticProgress) => {
-    automaticityRef.current = next;
-    setAutomaticity(next);
+    if (next.learnerId !== progressOwnerId) return;
+    const compact = compactProgress(next);
+    automaticityRef.current = compact;
+    setAutomaticity(compact);
     saveProgress(statesRef.current, sessions);
-  }, [saveProgress, sessions]);
+  }, [saveProgress, sessions, progressOwnerId]);
 
   const sessionRecord = (auto: AutomaticProgress): SavedSession | null => {
     const session = auto.session;
@@ -498,17 +594,17 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     stopListening();
     releaseSafariNumberAudio();
     const auto = automaticityRef.current;
-    if (!auto?.session || auto.session.status === "ended") return;
+    if (!auto?.session || auto.learnerId !== progressOwnerId || auto.session.status === "ended") return;
     if (nextRef.current !== null) window.clearTimeout(nextRef.current);
     setPaused(false);
-    const next = endAutomaticSession(auto);
+    const next = compactProgress(endAutomaticSession(auto));
     automaticityRef.current = next; setAutomaticity(next);
     const completed = sessionRecord(next)!;
     const { scored } = practiceMetrics(completed.attempts);
     setCelebrating(auto.session.gradedCount >= auto.session.targetCount && shouldCelebrate(scored, scored.length) ? chooseCelebration() : null);
-    saveProgress(statesRef.current, [completed, ...sessions.filter(s => s.id !== completed.id)]);
+    saveProgress(statesRef.current, [completed, ...sessions.filter(s => s.id !== completed.id)], completed);
     setSessionNotice(notice); setPhase("results"); setCurrent(null); selectionRef.current = null;
-  }, [saveProgress, sessions, stopListening]);
+  }, [saveProgress, sessions, stopListening, progressOwnerId]);
 
   const advance = useCallback(() => {
     const auto = automaticityRef.current;
@@ -560,7 +656,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     if (next === auto) return;
     if (unrecognized) {
       setHeard(transcript);
-      setResult({ text: timingReliable ? `Answer unclear · ${(responseMs / 1000).toFixed(2)} seconds` : "Answer unclear", tone: "neutral" });
+      setResult({ text: timingReliable ? `Answer unclear · ${responseSeconds(responseMs)} seconds` : "Answer unclear", tone: "neutral" });
       setListenState("Choose how to count this answer");
       setWaitingForNext(false);
       persistAutomaticity(next);
@@ -573,7 +669,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     const nextState = updateCardState(previousState ?? defaultState(card.id), !answerCorrect ? "again" : passed ? "good" : "hard", responseMs);
     if (comparable) { statesRef.current = { ...statesRef.current, [card.id]: nextState }; setStates(statesRef.current); }
     setHeard(transcript || "No answer heard"); setListenState("");
-    const elapsed = confirmedWrong && !timingReliable ? " · Timing unavailable" : ` · ${(responseMs / 1000).toFixed(2)} seconds${timingReliable ? "" : " (estimated)"}`;
+    const elapsed = !timingReliable && (confirmedWrong || responseMs < 50) ? " · Timing unavailable" : ` · ${responseSeconds(responseMs)} seconds${timingReliable ? "" : " (estimated)"}`;
     setResult(passed ? { text: `Correct!${elapsed}`, tone: "good" }
       : answerCorrect ? { text: comparable ? `Slow!${elapsed}` : `Correct!${elapsed}`, tone: comparable ? "slow" : "good" }
       : { text: `Wrong!${elapsed}`, tone: "wrong", correctAnswer: answerFor(card) });
@@ -624,7 +720,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     let latestNumberFinal = false;
     let latestResponseMs = TIMEOUT_MS;
     let firstNumberAt: number | null = null;
-    let timingEstimated = false;
+    let soundAt: number | null = null;
+    let speechEnded = false;
     let ready = false;
     let revealScheduled = false;
     let emptyRestarts = 0;
@@ -645,40 +742,56 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
       const elapsed = soundResponseMsRef.current;
       handleResponse(card, transcript, null, elapsed ?? 0, elapsed !== null, "unrecognized");
     };
+    const timeOut = () => {
+      if (isActive()) handleResponse(card, "No answer within 5 seconds", null, TIMEOUT_MS);
+    };
     const finish = () => {
       if (!isActive()) return;
       if (!latestTranscript) {
-        // Once capture started, no answer is a learning timeout, even if the
-        // browser reported background sound or speech without a transcript.
-        handleResponse(card, "No answer within 5 seconds", null, TIMEOUT_MS);
+        timeOut();
         return;
       }
       const parsed = parseSpokenNumber(latestTranscript, voiceMappingsRef.current);
-      if (parsed === null || (recognition.usesWordTiming && !latestNumberFinal)) {
+      // A numeric prefix can still be revised by either engine. Keep it in
+      // the review prompt if decoding ended without a confirmed number.
+      if (parsed === null || !latestNumberFinal) {
         finishUnrecognized(latestTranscript);
         return;
       }
-      if (soundResponseMsRef.current === null) {
+      const onset = soundResponseMsRef.current;
+      if (onset === null) {
         // Keep the understood answer. An unavailable acoustic boundary must
         // not invent a zero time; transcript arrival is an explicit estimate.
         latestResponseMs = Math.min(Math.max(0, Math.round((firstNumberAt ?? performance.now()) - questionStartRef.current)), TIMEOUT_MS);
-        timingEstimated = true;
         log("Speech onset unavailable; response time estimated from first numeric transcript");
       }
-      handleResponse(card, latestTranscript, parsed, latestTranscript ? latestResponseMs : TIMEOUT_MS, !timingEstimated);
-      if (timingEstimated) setListenState("Answer recorded · timing unavailable");
+      handleResponse(card, latestTranscript, parsed, onset ?? latestResponseMs, onset !== null);
+      if (onset === null) setListenState("Answer recorded · timing unavailable");
     };
-    const answerDeadline = () => {
+    const flushRecognition = () => {
       if (!isActive()) return;
-      if (!recognition.usesWordTiming && parseSpokenNumber(latestTranscript, voiceMappingsRef.current) !== null) { finish(); return; }
-      if (!latestTranscript && soundResponseMsRef.current === null) { finish(); return; }
-      // Stop capturing at five seconds, but let either engine return its
-      // buffered result. abort() would discard that result entirely.
       drainingResult = true;
-      log("Five-second deadline: stop audio capture; wait for buffered transcript");
+      log("Stop audio capture and wait for the buffered transcript");
       setListenState("Finishing recognition…");
       timeoutRef.current = window.setTimeout(finish, SPEECH_RESULT_GRACE_MS);
       try { recognition.stop(); } catch { fail("Microphone stopped unexpectedly. Tap Mic to retry. No answer was scored."); }
+    };
+    const answerDeadline = () => {
+      if (!isActive()) return;
+      // The local decoder reports reliable speech onset only WITH the final
+      // result. Even a quiet answer with no interim text must be flushed.
+      if (!recognition.usesWordTiming && !latestTranscript && soundAt === null && soundResponseMsRef.current === null) {
+        timeOut();
+        return;
+      }
+      // Allow a number already in progress to finish. This is bounded from
+      // the first signal and never restarts the five-second answer clock.
+      const start = soundResponseMsRef.current ?? (recognition.usesWordTiming ? soundAt : null);
+      const remaining = start === null ? 0 : start + 1200 - (performance.now() - questionStartRef.current);
+      if (!speechEnded && remaining > 0) {
+        setListenState("Listening — finishing your answer…");
+        timeoutRef.current = window.setTimeout(flushRecognition, remaining);
+      } else flushRecognition();
     };
     recognition.onstart = () => {
       if (isActive()) log("Recognition started");
@@ -710,18 +823,26 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
       });
     };
     recognition.onsoundstart = () => {
-      if (isActive() && ready && !drainingResult) { log("Sound detected"); }
+      if (isActive() && ready && !drainingResult) {
+        const elapsed = performance.now() - questionStartRef.current;
+        if (elapsed <= TIMEOUT_MS) soundAt ??= elapsed;
+        log("Sound detected");
+      }
     };
     recognition.onspeechstart = () => {
       if (isActive() && ready && !drainingResult && soundResponseMsRef.current === null) {
-        soundResponseMsRef.current = Math.min(Math.round(performance.now() - questionStartRef.current), TIMEOUT_MS);
+        const elapsed = performance.now() - questionStartRef.current;
+        if (elapsed > TIMEOUT_MS) { timeOut(); return; }
+        soundAt ??= elapsed;
+        if (elapsed < 50) { log("Early speech event ignored for timing"); return; }
+        soundResponseMsRef.current = Math.round(elapsed);
         log("Speech detected");
       }
     };
     recognition.onspeechend = () => {
       // A silence boundary is not a final answer. Leave the recognizer open
       // for the decoder to finish, or for the learner to repeat a short word.
-      if (isActive() && ready && !drainingResult) { log("Speech boundary (still listening)"); setListenState("Listening — recognizing your answer…"); }
+      if (isActive() && ready && !drainingResult) { speechEnded = true; log("Speech boundary (still listening)"); setListenState("Listening — recognizing your answer…"); }
     };
     recognition.onresult = (event: BrowserSpeechRecognitionEvent) => {
       if (!isActive() || !ready || !event.results.length) return;
@@ -740,16 +861,11 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         // Word boundaries are estimates. Do not reject an understood answer
         // because of a clock/boundary mismatch, or turn it into a zero score.
         const measured = onset - questionStartRef.current;
-        soundResponseMsRef.current = measured >= 50 && measured <= TIMEOUT_MS
-          ? Math.min(Math.round(measured), TIMEOUT_MS)
-          : null;
+        if (measured > TIMEOUT_MS) { timeOut(); return; }
+        soundResponseMsRef.current = measured >= 50 ? Math.round(measured) : null;
         if (measured < 50) log("Zero/early word boundary rejected as a reliable response time");
-        if (soundResponseMsRef.current !== null) latestResponseMs = soundResponseMsRef.current;
       }
-      const sameNumber = parsedNumber !== null && parsedNumber === parseSpokenNumber(latestTranscript, voiceMappingsRef.current);
-      // Keep the time already displayed when the final event merely confirms
-      // the same number. A revised number gets its own arrival time.
-      if (!sameNumber) latestResponseMs = soundResponseMsRef.current ?? Math.min(Math.round(performance.now() - questionStartRef.current), TIMEOUT_MS);
+      latestResponseMs = soundResponseMsRef.current ?? Math.min(Math.round(performance.now() - questionStartRef.current), TIMEOUT_MS);
       latestTranscript = transcript;
       latestNumberFinal = Boolean(event.results[event.results.length - 1]?.isFinal && parsedNumber !== null);
       setHeard(transcript);
@@ -763,9 +879,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
       } else {
         // Show feedback alongside the live transcript. Do not stop recognition or
         // save an attempt yet: a partial "twenty" can still become "twenty eight".
-        const parsed = parseSpokenNumber(transcript, voiceMappingsRef.current);
-        const correct = parsed === answerFor(card);
-        const elapsed = ` · ${(latestResponseMs / 1000).toFixed(2)} seconds`;
+        const correct = parsedNumber === answerFor(card) && !isNumberPrefix(parsedNumber);
+        const elapsed = ` · ${responseSeconds(latestResponseMs)} seconds`;
         const awaitingTiming = retryRef.current || soundResponseMsRef.current === null;
         // A partial "one" can still become "one oh eight". Only a completed
         // answer may show Wrong; matching interim answers stay responsive.
@@ -926,17 +1041,20 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     answerHandledRef.current = true;
     if (nextRef.current !== null) window.clearTimeout(nextRef.current);
     nextRef.current = null;
-    finishSession("Session ended early. Completed attempts and exposures were saved.");
+    finishSession("Session ended early. Only completed answers count.");
   };
 
-  const allCards = makeCards(operation);
+  const allCards = useMemo(() => makeCards(operation), [operation]);
   const selectedCount = allCards.filter((card) => (phase === "results" ? selectedFacts[operation] : practiceFactIds).has(card.id)).length;
 
-  const subjectSummary = automaticity ? getProgressSummary(automaticity, allCards) : null;
-  const currentSession = phase === "results" ? sessions[0] : null;
+  const subjectSummary = useMemo(() => view === "practice" && phase === "setup" && automaticity
+    ? getProgressSummary(automaticity, allCards) : null, [view, phase, automaticity, allCards]);
+  const currentSession = phase === "results" && progressReady ? completedRound : null;
   const roundMetrics = currentSession ? practiceMetrics(currentSession.attempts) : null;
   const accountName = student?.name || account?.displayName || account?.email || localUserName;
 
+  const voiceMode = numberSpeechActive ? "numbers" : localSpeechStatus === "ready" ? "local" : "browser";
+  const preparingVoice = numberSpeechStatus === "loading" || localSpeechStatus === "checking" || localSpeechStatus === "downloading";
   const microphoneSettings = (
         <section className="voice-settings" aria-labelledby="voice-settings-title">
           <div className="voice-settings-copy">
@@ -956,10 +1074,10 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
           </div>
           <div className="voice-settings-action">
             {!numberSpeechActive && <button className="button primary" disabled={numberSpeechStatus === "loading"} onClick={() => void enableNumberSpeech()}>{numberSpeechStatus === "loading" ? "Preparing number recognition…" : numberSpeechStatus === "ready" ? "Use number recognition" : "Enable number recognition"}</button>}
-            {numberSpeechActive && <button className="button secondary" onClick={() => { numberSpeechActiveRef.current = false; setNumberSpeechActive(false); }}>Use browser recognition</button>}
+            {(numberSpeechActive || (numberSpeechStatus === "failed" && localSpeechStatus !== "ready")) && typeof window !== "undefined" && (window.SpeechRecognition ?? window.webkitSpeechRecognition) && <button className="button secondary" onClick={() => selectBrowserSpeech()}>{numberSpeechActive ? "Use browser recognition" : "Keep using browser recognition"}</button>}
             {localSpeechStatus === "failed" && <button className="button primary" onClick={() => void prepareSpeech()}>Retry speech download</button>}
             {localSpeechStatus === "browser" && !numberSpeechActive && numberSpeechStatus !== "loading" && <button className="button secondary" onClick={() => void prepareSpeech()}>Try browser’s on-device pack</button>}
-            {localSpeechStatus === "ready" && <button className="button secondary" onClick={() => { localSpeechReadyRef.current = false; setLocalSpeechStatus("browser"); }}>Use browser recognition</button>}
+            {localSpeechStatus === "ready" && <button className="button secondary" onClick={() => selectBrowserSpeech()}>Use browser recognition</button>}
           </div>
           {!student && numberSpeechStatus !== "loading" && <SpeechTest key={numberSpeechActive ? "numbers" : localSpeechStatus === "ready" ? "local" : "browser"} local={localSpeechStatus === "ready"} numbers={numberSpeechActive} />}
         </section>
@@ -973,8 +1091,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     <p className="muted">Response times always appear after each answer and in History. Celebrations last eight seconds, with five tunes and five scenes mixed independently.</p>
     <button className="button primary" onClick={() => setComfortOpen(false)}>Done</button>
   </PracticeDialog>;
-  if (view === "microphone" && !student) return <AppFrame {...frameProps}>{comfortDialog}<MicrophoneCheck troubleshooting onBack={() => setView("students")}/><details className="microphone-advanced"><summary>Recognition settings and diagnostics</summary>{microphoneSettings}{speechReport && <details className="speech-test"><summary>Last practice recognition report</summary><textarea readOnly rows={8} value={speechReport} aria-label="Last recognition report"/></details>}</details></AppFrame>;
-  if (phase === "mic-check") return <AppFrame {...frameProps}>{comfortDialog}<MicrophoneCheck onBack={() => setPhase("setup")} onContinue={() => { microphonePassedRef.current = true; startPractice(true); }}/></AppFrame>;
+  if (view === "microphone" && !student) return <AppFrame {...frameProps}>{comfortDialog}<MicrophoneCheck key={voiceMode} engine={voiceMode} preparing={preparingVoice} troubleshooting onBack={() => setView("students")}/><details className="microphone-advanced"><summary>Recognition settings and diagnostics</summary>{microphoneSettings}{speechReport && <details className="speech-test"><summary>Last practice recognition report</summary><textarea readOnly rows={8} value={speechReport} aria-label="Last recognition report"/></details>}</details></AppFrame>;
+  if (phase === "mic-check" && view === "practice") return <AppFrame {...frameProps}>{comfortDialog}<MicrophoneCheck key={voiceMode} engine={voiceMode} preparing={preparingVoice} onBack={() => setPhase("setup")} onContinue={() => { microphonePassedRef.current = true; startPractice(true); }}/></AppFrame>;
 
   if (view === "users" && isAdmin && cloudUser) {
     return <AppFrame {...frameProps}>{comfortDialog}
@@ -999,11 +1117,16 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     </AppFrame>;
   }
 
+  const loadStatus = <p className="notice" role="status">
+    {syncMessage || (studentsLoading ? "Loading students…" : selectedStudentId || !cloudUser
+      ? "Loading progress…" : "Add a student to see their history and progress.")}
+    {syncMessage && !progressReady && <button className="button secondary" onClick={() => setRetryProgress(n => n + 1)}>Retry loading progress</button>}
+  </p>;
   if (view === "history" || view === "progress") {
     const historyStudent = localUsers.find((student) => student.id === historyLocalUserId);
     const localHistory = cloudUser ? null : readProgress(historyLocalUserId);
     const historySessions = cloudUser ? sessions : localHistory!.sessions;
-    const historyReady = !cloudUser || (progressReady && automaticity?.learnerId === selectedStudentId);
+    const historyReady = !cloudUser || (progressReady && historyLoaded && automaticity?.learnerId === selectedStudentId);
     return <AppFrame {...frameProps}>{comfortDialog}
       <div className="topbar"><div><h1>{view === "progress" ? "See your progress" : "Your practice history"}</h1><p className="muted">{cloudUser ? `Showing sessions, including early exits, for ${activeStudent?.name ?? "the selected student"}.` : `Showing sessions, including early exits, for ${historyStudent?.name ?? "this learner"} on this device.`}</p></div></div>
       {!student && <div className="form-row">
@@ -1018,20 +1141,26 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
               </select>}
         </label>
       </div>}
-      {!historyReady ? <p className="notice" role="status">{syncMessage || (selectedStudentId ? "Loading this student’s history and progress…" : "Add a student to see their history and progress.")}</p> : <HistoryProgress initialTab={view === "progress" ? "report" : "sessions"} onPractice={!cloudUser && historyLocalUserId !== progressOwnerId ? undefined : card => { setOperation(card.operation); setWorstFactCounts(current => ({ ...current, [card.operation]: null })); setSelectedFacts(current => ({ ...current, [card.operation]: new Set([card.id]) })); setPhase("setup"); setView("practice"); }} key={`${view}:${cloudUser ? selectedStudentId : historyLocalUserId}`} name={cloudUser ? activeStudent?.name ?? "Student" : historyStudent?.name ?? "Learner"} sessions={historySessions} progress={cloudUser ? automaticity : localHistory?.automaticity}>
+      {historyError ? <p className="notice" role="alert">{historyError} <button className="button secondary" onClick={() => setRetryHistory(n => n + 1)}>Retry history</button></p> : !progressReady && cloudUser ? loadStatus : !historyReady ? <p className="notice" role="status">Loading this student’s history and progress…</p> : <HistoryProgress initialOperation={view === "progress" ? operation : undefined} initialTab={view === "progress" ? "report" : "sessions"} onPractice={!cloudUser && historyLocalUserId !== progressOwnerId ? undefined : card => { setOperation(card.operation); setWorstFactCounts(current => ({ ...current, [card.operation]: null })); setSelectedFacts(current => ({ ...current, [card.operation]: new Set([card.id]) })); setPhase("setup"); setView("practice"); }} key={`${view}:${cloudUser ? selectedStudentId : historyLocalUserId}`} name={cloudUser ? activeStudent?.name ?? "Student" : historyStudent?.name ?? "Learner"} sessions={historySessions} progress={cloudUser ? automaticity : localHistory?.automaticity}>
       <SessionHistory sessions={historySessions} detailedDates onDelete={student ? undefined : async (sessionId) => {
         const ownerId = cloudUser ? selectedStudentId : historyLocalUserId;
         if (cloudUser) {
           if (!navigator.onLine) throw new Error("Connect to the internet to delete a saved session.");
+          const sync = syncRef.current;
+          if (!sync || sync.id !== ownerId) throw new Error("Select the student again.");
           await queueProgressWrite(ownerId, async () => {
             await accountRequest(`/api/sessions/${sessionId}`, { method: "DELETE" });
             rememberUploadedSessions(ownerId, [sessionId]);
+            await sync.removeSession(sessionId);
+            await forgetHistorySession(ownerId, sessionId);
           });
+          if (sync !== syncRef.current) return;
+        } else {
+          const saved = readProgress(ownerId);
+          saved.sessions = saved.sessions.filter(session => session.id !== sessionId);
+          localStorage.setItem(progressStorageKey(ownerId), JSON.stringify(saved));
         }
-        const saved = readProgress(ownerId);
-        saved.sessions = saved.sessions.filter((session) => session.id !== sessionId);
-        localStorage.setItem(progressStorageKey(ownerId), JSON.stringify(saved));
-        setSessions((current) => current.filter((session) => session.id !== sessionId));
+        setSessions(current => current.filter(session => session.id !== sessionId));
       }} />
       </HistoryProgress>}
     </AppFrame>;
@@ -1076,8 +1205,8 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         {celebrating && <SessionCelebration choice={celebrating} onFinished={dismissCelebration} sound={preferences.celebrationSound} motion={preferences.motion} />}
         <p className="eyebrow">Practice counts</p><h1>Nice work showing up.</h1>
         {sessionNotice && <p className="notice">{sessionNotice}</p>}
-        <p className="muted">Your round is saved. Every practice is a step forward.</p>
-        {automaticity && <RoundHighlights progress={automaticity} sessionId={currentSession.id}/>}
+        <p className="muted" role="status">{syncMessage || (connected ? "Your round is synced." : "Your round is saved on this device.")} {connected && syncMessage && syncMessage !== "Saving your round…" && <button className="text-button" onClick={() => syncRef.current?.sync()}>Retry sync</button>}</p>
+        {completedSnapshot && <RoundHighlights progress={completedSnapshot} sessionId={currentSession.id}/>}
         <div className="round-reward-avatar"><StudentAvatar key={progressOwnerId} studentId={progressOwnerId} name={activeStudent?.name ?? localUserName ?? "Student"} progress={automaticity} editable/></div>
         <div className="stats">
           <Stat label="Correct answers" value={`${roundMetrics.correct} / ${roundMetrics.scored.length}`} />
@@ -1088,7 +1217,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
           <button className="button primary" onClick={() => startPractice()} disabled={!speechSupported || numberSpeechStatus === "loading" || selectedCount === 0 || !progressReady} title="Practice again with the same student, operation, selected facts, and question count">Repeat this round →</button>
           <button className="button secondary" onClick={() => setPhase("setup")}>Choose other facts</button>
           <button className="button secondary" onClick={() => setView("history")}>View history</button>
-        </div><p className="fine-print">Retries, disputed recognition, and uncertain timing do not earn speed or mastery credit.</p><details className="result-detail-panel"><summary>See every answer</summary><SessionHistory sessions={[currentSession]} initiallyExpanded/></details>
+        </div><p className="fine-print">Average based on {roundMetrics.timed.length} timed spoken {roundMetrics.timed.length === 1 ? "answer" : "answers"}. {roundMetrics.timeouts > 0 && <>{roundMetrics.timeouts} {roundMetrics.timeouts === 1 ? "timeout" : "timeouts"}. Timeouts count as wrong and stay out of the average. </>}Retries, disputed recognition, and uncertain timing do not earn speed or mastery credit.</p><details className="result-detail-panel"><summary>See every answer</summary><SessionHistory sessions={[currentSession]} initiallyExpanded/></details>
       </div>
     ) : (
       <div className="setup">
@@ -1099,28 +1228,31 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         </header>
         {!speechSupported && <p className="notice">This app requires speech recognition. Use the latest Chrome or Edge on a laptop or desktop, then allow microphone access.</p>}
 
-        {syncMessage && <p className="notice" role="status">{syncMessage}{!progressReady && <button className="button secondary" onClick={() => window.location.reload()}>Retry loading progress</button>}</p>}
         {cloudUser && !student && <label className="owner-student-select">Student<select value={selectedStudentId} onChange={event => selectStudent(event.target.value)}>{cloudStudents.map(value => <option key={value.id} value={value.id}>{value.name}{isAdmin && value.ownerEmail ? ` — ${value.ownerEmail}` : ""}</option>)}</select></label>}
+        {(!progressReady || syncMessage) && loadStatus}
+        {progressReady && <>
         <div className="operation-tabs" aria-label="Operation">{(["add", "sub", "mul"] as Operation[]).map(op => <button key={op} aria-pressed={operation === op} onClick={() => setOperation(op)}><span>{operationSymbol(op)}</span>{operationLabel(op)}</button>)}</div>
-        {automaticity?.session && automaticity.session.status !== "ended" && <p className="notice">An unfinished round has {automaticity.session.gradedCount} completed answers. Resume keeps its original facts and question count. <button className="button secondary" onClick={() => finishSession("Unfinished round saved.")}>End saved round</button></p>}
+        {progressReady && automaticity?.session && automaticity.session.status !== "ended" && <p className="notice">An unfinished round has {automaticity.session.gradedCount} completed answers. Resume keeps its original facts and question count. <button className="button secondary" onClick={() => finishSession("Unfinished round saved.")}>End saved round</button></p>}
         <section className="practice-builder">
           <div className="round-plan"><p className="eyebrow">Your next round</p><h2>{operationLabel(operation)}</h2><p className="muted">Build quick recall.<br/>Choose any facts, any time.</p>
             <label>Practice my worst facts<select value={worstFactCount ?? "manual"} aria-describedby="worst-facts-help" disabled={!progressReady || Boolean(automaticity?.session && automaticity.session.status !== "ended")} onChange={event => setWorstFactCounts(current => ({ ...current, [operation]: event.target.value === "manual" ? null : Number(event.target.value) }))}>
               <option value="manual">Choose facts myself</option>
-              {WORST_FACT_OPTIONS.map(count => <option key={count} value={count} disabled={!rankedFacts.length}>My worst {count} facts</option>)}
+              {WORST_FACT_OPTIONS.map(count => <option key={count} value={count} disabled={historyLoaded && !rankedFacts.length}>My worst {count} facts</option>)}
             </select></label>
-            <p className="fine-print" id="worst-facts-help">{!progressReady ? "Loading your history…" : !rankedFacts.length ? "Practice some facts first to discover which need the most work." : worstFactCount === null ? "Use your history to focus on mistakes, then slower correct answers." : `${Math.min(worstFactCount, rankedFacts.length)} ${operationLabel(operation).toLowerCase()} facts chosen from your history.${rankedFacts.length < worstFactCount ? ` Only ${rankedFacts.length} facts have recorded answers so far.` : ""} These answers count toward your usual progress.`}</p>
+            <p className="fine-print" id="worst-facts-help">{!historyLoaded && worstFactCount !== null ? (historyError || "Checking all your past answers…") : historyLoaded && !rankedFacts.length ? "Practice some facts first to discover which need the most work." : worstFactCount === null ? "Use your history to focus on mistakes, then slower correct answers." : `${Math.min(worstFactCount, rankedFacts.length)} ${operationLabel(operation).toLowerCase()} facts chosen from your history.${rankedFacts.length < worstFactCount ? ` Only ${rankedFacts.length} facts have recorded answers so far.` : ""} These answers count toward your usual progress.`}</p>
+            {historyError && worstFactCount !== null && <button className="text-button" onClick={() => setRetryHistory(n => n + 1)}>Retry history</button>}
             {worstFactCount !== null && <details className="fine-print"><summary>How facts are chosen</summary><p>Recent mistakes come first, then slower correct answers. We use up to 10 recent first attempts per fact, with newer answers counting more. Retries and disputed recognition are excluded; uncertain times do not affect speed ranking. Unpracticed facts are not ranked. You can adjust the selection in the grid.</p></details>}
             <label>Round length<select value={questionCount} onChange={event => setQuestionCount(Number(event.target.value))}>{QUESTION_COUNT_OPTIONS.map(count => <option key={count} value={count}>{count} questions</option>)}</select></label>
             <div className="voice-plan"><strong>◉ Speak your answers</strong><p>Correct answers move on automatically. Review wrong answers at your own pace.<br/>Goal: start your answer within 1.50s.</p></div>
             <button className="button primary start-round" onClick={() => startPractice()} disabled={!speechSupported || numberSpeechStatus === "loading" || selectedCount === 0 || !progressReady}>{numberSpeechStatus === "loading" ? "Preparing voice…" : automaticity?.session && automaticity.session.status !== "ended" ? "Resume round" : "Start practice →"}</button>
             <p className="fine-print">{selectedCount ? `${selectedCount} facts selected · practice as much as you like` : "Choose at least one fact to begin."}</p>
-            {numberSpeechStatus === "failed" && <p className="notice">Number recognition could not load. <button className="text-button" onClick={() => void enableNumberSpeech()}>Try again</button></p>}
+            {numberSpeechStatus === "failed" && <p className="notice">Number recognition could not load. {speechSupported && "Browser recognition is available for practice. "}<button className="text-button" onClick={() => void enableNumberSpeech()}>Try again</button></p>}
           </div>
           <FactGrid operation={operation} selected={practiceFactIds} onChange={next => { setWorstFactCounts(current => ({ ...current, [operation]: null })); setSelectedFacts(current => ({ ...current, [operation]: next })); }}/>
         </section>
         <div className="subject-progress"><MasteryProgress score={subjectSummary?.score ?? 0} subject={operationLabel(operation)} studentName={activeStudent?.name ?? localUserName ?? "Student"} factCount={allCards.length} assessedCount={subjectSummary?.assessed ?? 0}/><button className="text-button" onClick={() => setView("progress")}>See my progress →</button></div>
         <p className="fine-print">{subjectSummary?.verified ?? 0} of {allCards.length} facts mastered through later spaced checks. Progress covers every fact in {operationLabel(operation).toLowerCase()}.</p>
+        </>}
       </div>
     )}
   </AppFrame>;
@@ -1266,7 +1398,7 @@ function SessionHistory({ sessions, detailedDates = false, onDelete, initiallyEx
   return <>
     <p className="muted">Select a session to see each question and response time.</p>
     {deleteError && <p className="notice" role="alert">{deleteError}</p>}
-    <div className="table-scroll"><table className="history-table"><thead><tr><th>When</th><th>Operation</th><th>Questions</th><th>Accuracy</th><th>Average time</th><th>Details</th></tr></thead><tbody>{sessions.map((session) => {
+    <div className="table-scroll"><table className="history-table"><thead><tr><th>When</th><th>Operation</th><th>Questions</th><th>Accuracy</th><th>Spoken average</th><th>Details</th></tr></thead><tbody>{sessions.map((session) => {
       const metrics = practiceMetrics(session.attempts);
       const correct = metrics.correct, averageMs = metrics.averageMs;
       const expanded = expandedId === session.id;
@@ -1298,10 +1430,12 @@ function SessionHistory({ sessions, detailedDates = false, onDelete, initiallyEx
             <thead><tr><th scope="col" aria-sort={sort === "question" ? "ascending" : "none"}><button className="history-sort" onClick={() => setSort("question")} aria-label="Sort by question order"># {sort === "question" ? "↑" : "↕"}</button></th><th scope="col">Question</th><th scope="col">Answer heard</th><th scope="col">Response time</th><th scope="col" aria-sort={sort === "result" ? "other" : "none"}><button className="history-sort" onClick={() => setSort("result")}>Result {sort === "result" ? "↓" : "↕"}</button></th></tr></thead>
             <tbody>{sortHistoryAttempts(session.attempts, sort).map(({ attempt, questionNumber }) => {
               const unscored = attempt.audit?.unrecognized || attempt.audit?.disputed;
-              const hasTime = hasComparableTime(attempt) || (unscored && !attempt.audit?.retry && attempt.audit?.timingReliable !== false);
+              const hasTime = hasComparableTime(attempt) || (unscored && !attempt.audit?.retry && attempt.audit?.timingReliable !== false && attempt.responseMs > 0);
+              const timedOut = isTimeout(attempt);
+              const result = historyResult(attempt);
               return <tr key={attempt.id}>
-                <td>{questionNumber}</td><td>{attempt.fact}</td><td className="answer-heard">{attempt.heard?.trim() || "No answer recorded"}</td><td>{hasTime ? `${(attempt.responseMs / 1000).toFixed(2)}s` : attempt.audit?.retry ? "Retry · untimed" : "—"}</td>
-                <td><span className={`attempt-result ${historyResult(attempt)}`}>{attempt.audit?.unrecognized ? "Unscored · answer unclear" : attempt.audit?.disputed ? "Unscored · recognition disputed" : !hasTime ? attempt.answerCorrect ? "Correct · unverified speed" : "Wrong" : historyResult(attempt) === "slow" ? "Slow (correct)" : attempt.answerCorrect ? "Correct" : "Wrong"}</span></td>
+                <td>{questionNumber}</td><td>{attempt.fact}</td><td className="answer-heard">{attempt.heard?.trim() || "No answer recorded"}</td><td>{timedOut ? "Time ran out" : hasTime ? `${responseSeconds(attempt.responseMs)}s` : attempt.audit?.retry ? "Retry · untimed" : "—"}</td>
+                <td><span className={`attempt-result ${result}`}>{attempt.audit?.unrecognized ? "Unscored · answer unclear" : attempt.audit?.disputed ? "Unscored · recognition disputed" : result === "unscored" ? "Unscored" : !isCorrectAttempt(attempt) ? "Wrong" : !hasTime ? "Correct · unverified speed" : result === "slow" ? "Slow (correct)" : "Correct"}</span></td>
               </tr>;
             })}</tbody>
           </table>}
@@ -1317,27 +1451,34 @@ async function accountRequest(path: string, init: RequestInit = {}) {
 function UserManagement({ currentUserId }: { currentUserId: string }) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [selectedUserId, setSelectedUserId] = useState("");
-  const [selectedStudentId, setSelectedStudentId] = useState("");
   const [email, setEmail] = useState("");
-  const [studentName, setStudentName] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const activeRequest = useRef<AbortController | null>(null);
 
   const loadUsers = useCallback(async () => {
+    activeRequest.current?.abort();
+    const request = activeRequest.current = new AbortController();
     setLoading(true);
+    setLoadError("");
     try {
-      const payload = await accountRequest("/api/users");
+      const payload = await accountRequest("/api/users", { signal: request.signal });
+      if (request.signal.aborted) return;
       const loaded = payload.users as ManagedUser[];
       setUsers(loaded);
       setSelectedUserId((current) => current && loaded.some((user) => user.id === current) ? current : "");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Users could not be loaded.");
+      if (!request.signal.aborted) setLoadError(error instanceof Error ? error.message : "Users could not be loaded.");
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void loadUsers(); }, [loadUsers]);
+  useEffect(() => {
+    void loadUsers();
+    return () => activeRequest.current?.abort();
+  }, [loadUsers]);
 
   const [sendingInvitation, setSendingInvitation] = useState(false);
   async function sendInvitation(address: string) {
@@ -1370,39 +1511,37 @@ function UserManagement({ currentUserId }: { currentUserId: string }) {
   }
 
   const selectedUser = users.find((user) => user.id === selectedUserId) ?? null;
-  const selectedStudent = selectedUser?.students.find((student) => student.id === selectedStudentId) ?? null;
 
-  async function addStudent(event: FormEvent) {
-    event.preventDefault();
-    if (!selectedUser) return;
-    try {
-      await accountRequest("/api/students", { method: "POST", body: JSON.stringify({ name: studentName, ownerId: selectedUser.id }) });
-      setMessage(`${studentName} was added to ${selectedUser.email}.`);
-      setStudentName("");
-      await loadUsers();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "The student could not be added.");
-    }
-  }
-
-  async function deleteStudent(student: ManagedStudent) {
-    if (!window.confirm(`Delete ${student.name}? Their history and progress will be kept for 30 days. You can restore them from Recently deleted.`)) return;
-    try {
-      await accountRequest(`/api/students/${student.id}`, { method: "DELETE" });
-      setMessage(`${student.name} was moved to Recently deleted. You have 30 days to restore the student.`);
-      setSelectedStudentId("");
-      await loadUsers();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "The student could not be deleted.");
-    }
-  }
-
-  return <div className="users-view"><div className="topbar"><div><h1>Admin</h1><p className="muted">Invite account owners, manage every student, and review all performance.</p></div></div><section className="user-toolbar"><h2>Invite or resend</h2><p className="muted">Existing accounts receive a fresh password setup link. Inviting a recently deleted account restores it with its students and history.</p><form className="form-row" onSubmit={invite}><label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label><button className="button primary" disabled={sendingInvitation}>{sendingInvitation ? "Sending…" : "Send invitation / resend"}</button></form>{message && <p className="notice">{message}</p>}</section><section><h2>Accounts</h2>{loading ? <p className="empty">Loading users...</p> : users.length === 0 ? <p className="empty">No users found.</p> : <div className="table-scroll"><table className="history-table"><thead><tr><th>User</th><th>Status</th><th>Students</th><th>Sessions</th><th>Actions</th></tr></thead><tbody>{users.map((user) => {
-    const allSessions = user.students.flatMap((student) => student.sessions);
-    return <tr key={user.id}><td><strong>{user.displayName || user.email}</strong>{user.role === "admin" && <span className="role-label">Admin</span>}<br /><span className="muted">{user.email}</span></td><td>{user.status}</td><td>{user.students.length}</td><td>{allSessions.length}</td><td><div className="table-actions"><button className="button secondary" aria-expanded={selectedUserId === user.id} onClick={() => { setSelectedUserId(selectedUserId === user.id ? "" : user.id); setSelectedStudentId(""); setStudentName(""); }}>{selectedUserId === user.id ? "Close students" : "Manage"}</button>{user.role !== "admin" && <button className="button secondary" disabled={sendingInvitation} onClick={() => void sendInvitation(user.email)}>Resend setup email</button>}{user.role !== "admin" && user.id !== currentUserId && <button className="button danger" onClick={() => void deleteUser(user)}>Delete user</button>}</div></td></tr>;
-  })}</tbody></table></div>}</section>{selectedUser && <section className="user-history"><h2>{selectedUser.displayName || selectedUser.email} students</h2><form className="form-row" onSubmit={addStudent}><label>Student name<input type="text" required maxLength={60} value={studentName} onChange={(event) => setStudentName(event.target.value)} /></label><button className="button primary">Add student</button></form>{selectedUser.students.length === 0 ? <p className="empty">No students yet.</p> : <div className="table-scroll"><table className="history-table"><thead><tr><th>Student</th><th>Added</th><th>Sessions</th><th>Actions</th></tr></thead><tbody>{selectedUser.students.map((student) => <tr key={student.id}><td><strong>{student.name}</strong></td><td>{new Date(student.createdAt).toLocaleDateString()}</td><td>{student.sessions.length}</td><td><div className="table-actions"><button className="button secondary" aria-expanded={selectedStudentId === student.id} onClick={() => setSelectedStudentId(selectedStudentId === student.id ? "" : student.id)}>{selectedStudentId === student.id ? "Close history" : "View history"}</button><button className="button danger" onClick={() => void deleteStudent(student)}>Delete student</button></div></td></tr>)}</tbody></table></div>}{selectedStudent && <div className="user-history"><h2>{selectedStudent.name} history</h2><HistoryProgress key={selectedStudent.id} name={selectedStudent.name} sessions={selectedStudent.sessions} progress={selectedStudent.reportProgress}><AdminSessionHistory sessions={selectedStudent.sessions} /></HistoryProgress></div>}</section>}<RecentlyDeleted refreshKey={users} onRestored={loadUsers} /></div>;
-}
-
-function AdminSessionHistory({ sessions }: { sessions: AdminSessionSummary[] }) {
-  return <SessionHistory sessions={sessions} detailedDates />;
+  return <div className="users-view">
+    <div className="topbar"><div><h1>Admin</h1><p className="muted">Invite account owners, manage every student, and review all performance.</p></div></div>
+    <section className="user-toolbar">
+      <h2>Invite or resend</h2>
+      <p className="muted">Existing accounts receive a fresh password setup link. Inviting a recently deleted account restores it with its students and history.</p>
+      <form className="form-row" onSubmit={invite}>
+        <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+        <button className="button primary" disabled={sendingInvitation}>{sendingInvitation ? "Sending…" : "Send invitation / resend"}</button>
+      </form>
+      {message && <p className="notice" role="status">{message}</p>}
+    </section>
+    <section><h2>Accounts</h2>
+      {loading ? <p className="empty" role="status">Loading users…</p>
+        : loadError ? <p className="notice" role="alert">{loadError} <button className="text-button" onClick={() => void loadUsers()}>Try again</button></p>
+        : users.length === 0 ? <p className="empty">No users found.</p>
+        : <div className="table-scroll"><table className="history-table">
+          <thead><tr><th>User</th><th>Status</th><th>Students</th><th>Sessions</th><th>Actions</th></tr></thead>
+          <tbody>{users.map(user => <tr key={user.id}>
+            <td><strong>{user.displayName || user.email}</strong>{user.role === "admin" && <span className="role-label">Admin</span>}<br /><span className="muted">{user.email}</span></td>
+            <td>{user.status}</td><td>{user.studentCount}</td><td>{user.sessionCount}</td>
+            <td><div className="table-actions">
+              <button className="button secondary" aria-expanded={selectedUserId === user.id} onClick={() => setSelectedUserId(selectedUserId === user.id ? "" : user.id)}>{selectedUserId === user.id ? "Close students" : "Manage"}</button>
+              {user.role !== "admin" && <button className="button secondary" disabled={sendingInvitation} onClick={() => void sendInvitation(user.email)}>Resend setup email</button>}
+              {user.role !== "admin" && user.id !== currentUserId && <button className="button danger" onClick={() => void deleteUser(user)}>Delete user</button>}
+            </div></td>
+          </tr>)}</tbody>
+        </table></div>}
+    </section>
+    {selectedUser && !loading && !loadError && <ManagedStudents key={selectedUser.id} owner={selectedUser} onChanged={loadUsers} onMessage={setMessage}
+      renderSessions={sessions => <SessionHistory sessions={sessions} detailedDates />} />}
+    <RecentlyDeleted refreshKey={users} onRestored={loadUsers} />
+  </div>;
 }

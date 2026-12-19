@@ -1,4 +1,4 @@
-import { hasComparableTime } from "./practice-metrics";
+import { hasComparableTime, isCorrectAttempt, isScoredAttempt } from "./practice-metrics";
 import type { AttemptEvent } from "./automaticity";
 import { TARGET_MS } from "./learning";
 
@@ -6,8 +6,8 @@ type HistoryAttempt = { answerCorrect: boolean; responseMs: number; at: string; 
 export type HistorySort = "question" | "result";
 
 export function historyResult(attempt: HistoryAttempt): "wrong" | "slow" | "correct" | "unscored" {
-  if (attempt.audit?.disputed || !hasComparableTime(attempt)) return "unscored";
-  return !attempt.answerCorrect ? "wrong" : attempt.responseMs > TARGET_MS ? "slow" : "correct";
+  if (!isScoredAttempt(attempt)) return "unscored";
+  return !isCorrectAttempt(attempt) ? "wrong" : hasComparableTime(attempt) && attempt.responseMs > TARGET_MS ? "slow" : "correct";
 }
 
 export function sortHistoryAttempts<T extends HistoryAttempt>(attempts: T[], sort: HistorySort) {

@@ -45,7 +45,8 @@ test('arbitrarily repeated fast practice improves only one fact, never awards co
   assert.equal(summary.assessed, 1);
   assert.equal(summary.verified, 0);
   assert.equal(summary.coldChecks, 0);
-  assert.equal(summary.score, Math.round(1000 / 121));
+  // Same-day speed and accuracy can earn 900. The last 100 require spaced recall.
+  assert.equal(summary.score, Math.round(900 / 121));
   assert.equal(D.summary('New learner', 'add', rounds).score, 0);
 });
 test('latest valid dated evidence wins regardless of list order, with reversed facts independent', () => {

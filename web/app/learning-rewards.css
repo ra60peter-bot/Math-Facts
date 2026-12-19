@@ -3,6 +3,7 @@
 .fact-map-legend { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 20px 0; }
 .fact-map-legend li { padding: 8px 12px; border-radius: 8px; font-size: .85rem; }
 .fact-map [data-status="unseen"] { background: #273c49; color: #e2e9f0; }
+.fact-map [data-status="untimed"] { background: #205072; color: #e2f5ff; }
 .fact-map [data-status="practice"] { background: #602c3c; color: #ffe4ed; }
 .fact-map [data-status="slow"] { background: #624515; color: #fff0bd; }
 .fact-map [data-status="fast"] { background: #41326d; color: #eee2ff; }

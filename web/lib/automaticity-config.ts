@@ -10,10 +10,12 @@ export const AUTOMATICITY_CONFIG = {
   firstFastTrainingSuccessRetry: { minimumUnrelatedQuestions: 12, minimumElapsedMs: 60000 },
   fastTrainingSuccessesToFinishToday: 2,
   crossDayIntervalsDays: [1, 2, 4, 7, 14, 30],
-  minimumColdGapMs: 24 * 60 * 60 * 1000,
+  // A short daily round at a regular time should still qualify tomorrow.
+  // A different local practice date is required as well.
+  dailyToleranceMs: 30 * 60 * 1000,
   coldSuccessesRequiredForVerification: 4,
   minimumVerificationSpanMs: 7 * 24 * 60 * 60 * 1000,
   recentAnswerPrimingWindow: 3,
-  allocation: ["TRAINING", "TRAINING", "CHECK", "TRAINING", "TRAINING", "CHECK", "TRAINING", "TRAINING", "TRAINING", "CHECK"],
+  allocation: ["TRAINING", "CHECK", "NEW", "TRAINING", "CHECK", "TRAINING", "NEW", "TRAINING", "CHECK", "VARIETY"],
 } as const;
 export type AutomaticityConfig = typeof AUTOMATICITY_CONFIG;

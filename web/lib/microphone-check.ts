@@ -1,10 +1,14 @@
-// One-time microphone checks use the same number engine and parser as practice.
+// One-time microphone checks use the active practice engine and parser.
 // No student result is recorded by this adapter.
 import { NumberSpeechRecognition, prepareNumberSpeech } from "./number-speech";
 import { prepareSafariNumberAudio, releaseSafariNumberAudio } from "./safari-number-audio";
-import { readNumberResult } from "./speech-results";
+import { addNumberHints, readNumberResult } from "./speech-results";
+import { SPEECH_RESULT_GRACE_MS, type BrowserSpeechRecognition } from "./browser-speech";
+import type { VoiceMode } from "./practice-preferences";
+import { TIMEOUT_MS } from "./learning";
 
 export type VoiceAttemptOptions = {
+  engine?: VoiceMode;
   // Keep the question hidden until this callback. Reveal it in a display frame,
   // then call markShown with performance.now() immediately after the DOM commit.
   onReady: (markShown: (timestamp?: number) => void) => void;
@@ -35,8 +39,21 @@ export function releaseVoiceAudio(): void {
 
 export function startVoiceAttempt(options: VoiceAttemptOptions): AttemptHandle {
   activeAttempt?.cancel();
-  const recognition = new NumberSpeechRecognition();
-  const answerWindowMs = options.maxWaitMs ?? (options.calibration ? 10000 : 4000);
+  const engine = options.engine ?? "numbers";
+  const Recognition = engine === "numbers" ? NumberSpeechRecognition : window.SpeechRecognition ?? window.webkitSpeechRecognition;
+  if (!Recognition) {
+    options.onFailure("Speech recognition is unavailable in this browser.");
+    return { cancel() {} };
+  }
+  const recognition: BrowserSpeechRecognition = new Recognition();
+  if (engine === "local") recognition.processLocally = true;
+  recognition.lang = "en-US";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 5;
+  let hints = addNumberHints(recognition, window.SpeechRecognitionPhrase);
+  let retryWithoutHints = false;
+  const answerWindowMs = options.maxWaitMs ?? (options.calibration ? 10000 : TIMEOUT_MS);
   let active = true;
   let captureReady = false;
   let questionShownAt: number | null = null;
@@ -82,7 +99,7 @@ export function startVoiceAttempt(options: VoiceAttemptOptions): AttemptHandle {
     // stop(), rather than abort(), flushes a short word that is still buffered.
     // Only a final transcript can finish the attempt; an interim prefix such
     // as 'one' must not be graded while 'one hundred eight' is still decoding.
-    drainTimer = window.setTimeout(noAnswer, 3000);
+    drainTimer = window.setTimeout(noAnswer, SPEECH_RESULT_GRACE_MS);
     try { recognition.stop(); }
     catch { fail("The microphone stopped unexpectedly. Please retry. Nothing was scored."); }
   };
@@ -99,7 +116,7 @@ export function startVoiceAttempt(options: VoiceAttemptOptions): AttemptHandle {
       const now = performance.now();
       // The caller and the recognizer must use the same monotonic clock.
       questionShownAt = Number.isFinite(timestamp) && timestamp >= 0 && timestamp <= now + 10 ? timestamp : now;
-      recognition.beginAnswerWindow(questionShownAt);
+      recognition.beginAnswerWindow?.(questionShownAt);
       window.clearTimeout(readyTimer);
       answerTimer = window.setTimeout(stopAndDrain, Math.max(0, answerWindowMs - (now - questionShownAt)));
     });
@@ -124,6 +141,12 @@ export function startVoiceAttempt(options: VoiceAttemptOptions): AttemptHandle {
     options.onAnswer(value, transcript, responseMs);
   };
   recognition.onerror = event => {
+    if (event.error === "phrases-not-supported" && hints && !draining) {
+      recognition.phrases = [];
+      hints = false;
+      retryWithoutHints = true;
+      return;
+    }
     const messages: Record<string, string> = {
       "not-allowed": "Microphone access is blocked. Allow the microphone for this site, then retry. Nothing was scored.",
       "audio-capture": "The microphone could not open. Check your selected microphone, then retry. Nothing was scored.",
@@ -134,6 +157,11 @@ export function startVoiceAttempt(options: VoiceAttemptOptions): AttemptHandle {
   };
   recognition.onend = () => {
     if (!active) return;
+    if (retryWithoutHints && !draining) {
+      retryWithoutHints = false;
+      try { recognition.start(); } catch { fail("The microphone did not start. Please retry."); }
+      return;
+    }
     // NumberSpeechRecognition emits any buffered final result before onend.
     // Never promote an unfinished interim transcript into a scored answer.
     if (!captureReady) fail("The microphone did not start. Please retry. Nothing was scored.");
@@ -142,6 +170,6 @@ export function startVoiceAttempt(options: VoiceAttemptOptions): AttemptHandle {
   // Permission UI and audio startup do not consume the student's answer time.
   readyTimer = window.setTimeout(() => fail("The microphone did not start. Allow access and retry. Nothing was scored."), 15000);
   try { recognition.start(); }
-  catch { fail("Number recognition is not ready yet. Let the speech download finish, then retry. Nothing was scored."); }
+  catch { fail("The microphone could not start. Please check microphone access and retry. Nothing was scored."); }
   return handle;
 }

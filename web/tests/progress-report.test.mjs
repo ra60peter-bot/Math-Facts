@@ -56,6 +56,48 @@ test('latest saved learning state survives deleted history without recreating at
   assert.equal(report.facts.find(f=>f.card.id==='mul-2-3').latestMs,1200);
 });
 
+test('an untimed answer is still practiced and an untimed explicit wrong never shows 0.00s',()=>{
+  const responses=[
+    attempt('1','2 × 3',750,true,{audit:{factId:'mul-2-3',timingReliable:false,firstAnswerCorrect:true}}),
+    attempt('2','3 × 2',0,false,{audit:{factId:'mul-3-2',timingReliable:false,firstAnswerCorrect:false}}),
+  ];
+  const progress=A.createAutomaticProgress('student',makeCards('mul'));
+  progress.facts['mul-3-2'].latest={...responses[1].audit,correct:false,result:'WRONG_OR_ASSISTED',responseMs:0,completedAt:Date.parse('2026-09-03')};
+  const report=build('mul',[session('1',responses)],progress);
+  assert.equal(report.practiced,2);assert.equal(report.counts.untimed,1);assert.equal(report.counts.practice,1);
+  assert.equal(report.averageMs,null);assert.equal(report.accuracy,50);
+  const correct=report.facts.find(f=>f.card.id==='mul-2-3'),wrong=report.facts.find(f=>f.card.id==='mul-3-2');
+  assert.equal(correct.latestMs,null);assert.equal(correct.latestCorrect,true);
+  assert.equal(wrong.latestMs,null);assert.equal(wrong.latestCorrect,false);
+  const {HistoryProgress}=load('components/history-progress.tsx');
+  const markup=renderToStaticMarkup(React.createElement(HistoryProgress,{name:'Alex',initialTab:'report',initialOperation:'mul',sessions:[session('1',responses)],progress}));
+  assert.match(markup,/Correct · Untimed/);assert.match(markup,/Wrong \/ assisted · Untimed/);
+  assert.doesNotMatch(markup,/0\.00s/);
+});
+
+test('new learners can open the selected operation before any saved history',()=>{
+  const {HistoryProgress}=load('components/history-progress.tsx');
+  const markup=renderToStaticMarkup(React.createElement(HistoryProgress,{name:'Alex',initialTab:'report',initialOperation:'mul',sessions:[]}));
+  assert.match(markup,/All 121 multiplication facts/);
+});
+
+test('timing averages exclude silence and keep real answers right at the deadline',()=>{
+  const {practiceMetrics,responseSeconds}=load('lib/practice-metrics.ts');
+  const {historyResult}=load('lib/history-sort.ts');
+  const spoken=attempt('1','2 × 3',1000,true);
+  for(const extra of [{heard:'No answer within 5 seconds'},{audit:{heard:'No answer heard'}},{audit:{timeout:true}}]) {
+    const silence=attempt('2','2 × 3',5000,false,extra), result=practiceMetrics([spoken,silence]);
+    assert.equal(result.scored.length,2);assert.equal(result.correct,1);assert.equal(result.timed.length,1);
+    assert.equal(result.timeouts,1);assert.equal(result.averageMs,1000);assert.equal(historyResult(silence),'wrong');
+  }
+  assert.equal(historyResult(attempt('3','3 × 2',0,false,{audit:{timingReliable:false}})),'wrong');
+  assert.equal(historyResult(attempt('4','3 × 2',0,true,{audit:{timingReliable:false}})),'correct');
+  assert.equal(historyResult(attempt('5','3 × 2',0,false,{audit:{unrecognized:true}})),'unscored');
+  assert.equal(practiceMetrics([attempt('6','2 × 3',5000,false,{heard:'seven'})]).averageMs,5000);
+  assert.equal(responseSeconds(1500),'1.50');assert.equal(responseSeconds(1501),'1.501');
+  assert.equal(responseSeconds(1510),'1.51');
+});
+
 test('comparison sorts sessions chronologically and reports declines honestly',()=>{
   const sessions=[session('2',[attempt('2','2 × 3',4000,false)]),session('1',[attempt('1')])];
   const report=build('mul',sessions),text=progressNarrative(report,'Alex').join(' ');
@@ -71,9 +113,17 @@ test('narratives stay 100–200 words for empty, early, improving and declining 
   }
 });
 
-test('report markup exposes accessible tabs, filters and all fact statuses without edit controls',()=>{
+test('opening Sessions defers the full fact map and report until requested',()=>{
   const {HistoryProgress}=load('components/history-progress.tsx');
   const markup=renderToStaticMarkup(React.createElement(HistoryProgress,{name:'Alex',sessions:[]},React.createElement('p',null,'Session history')));
+  assert.match(markup,/Session history/);
+  assert.match(markup,/Progress report/);
+  assert.doesNotMatch(markup,/How you’re doing|Show facts|All 81 addition facts/);
+});
+
+test('report markup exposes accessible tabs, filters and all fact statuses without edit controls',()=>{
+  const {HistoryProgress}=load('components/history-progress.tsx');
+  const markup=renderToStaticMarkup(React.createElement(HistoryProgress,{name:'Alex',sessions:[],initialTab:'report'},React.createElement('p',null,'Session history')));
   assert.match(markup,/role="tablist"/);assert.match(markup,/Progress report/);assert.match(markup,/How you’re doing/);
   assert.match(markup,/All 81 addition facts/);assert.match(markup,/Show facts/);
   for(const label of Object.values(reportLabels)) assert.ok(markup.includes(label));
