@@ -14,7 +14,7 @@ export function shouldCelebrateRound(round: Round) {
 
 const blobs = ['party-blob', 'laughing-blob', 'cool-blob'];
 
-// The original five scenes and musical arrangements are reused unchanged.
+// The preview shares the production scenes and musical arrangements.
 // The isolated wrapper adds preview preferences and a stable eight-second timer.
 // Include /assets/celebration.css from the preview stylesheet.
 export function RoundCelebration({ choice, onFinished, sound = true, motion = true }: {

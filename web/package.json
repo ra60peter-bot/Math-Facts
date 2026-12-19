@@ -8,7 +8,8 @@
     "prebuild": "node scripts/prepare-number-model.mjs",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:browser": "node --test --test-concurrency=1 tests/e2e/*.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
@@ -26,6 +27,7 @@
     "eslint": "^9.22.0",
     "eslint-config-next": "16.3.5",
     "fflate": "0.8.3",
+    "playwright-core": "1.62.1",
     "tar": "7.5.22",
     "typescript": "^5.8.2"
   }

@@ -1,6 +1,16 @@
-# Math Facts: desktop handoff
+# Auto Math Facts handoff
 
-Updated October 5, 2026. Read this before continuing work.
+## Current release notes, December 19, 2026
+
+The active application is under [web](web/README.md). Production deploys from the repository's main branch to [automathfacts.com](https://automathfacts.com). The previous release is preserved locally as `codex/pre-phases-5-8-release-d28456c`. The separate unpublished celebration draft is backed up as `codex/pre-phases-5-8-local`. Keep those edits separate from releases unless requested.
+
+The current changes cover the student home screen, mobile controls, reports, optional daily challenges and seven subject-specific achievements. The browser suite uses a fictional family and synthetic speech. See [browser testing](web/BROWSER-TESTS.md) for running it and for the physical device checks. The legacy Python scoring fix has separate in-memory tests.
+
+For a code rollback, redeploy the previous Vercel deployment or revert the release commit on a clean branch and repeat the release checks. No new SQL migration is required for these changes. Keep live student progress intact during a rollback.
+
+## Earlier development notes
+
+The dated entries below describe earlier builds and decisions. Use the current [automaticity](web/AUTOMATICITY.md) and [access](web/PROFILE-ACCESS.md) guides for current behavior.
 
 ### iPhone Chrome microphone continuity (October 31, 2026)
 

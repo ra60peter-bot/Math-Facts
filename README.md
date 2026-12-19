@@ -1,8 +1,16 @@
-# 🧮 Math Flashcards
+# Auto Math Facts
 
-A desktop app for practicing single-digit addition facts with **spoken answers**, spaced repetition, and progress tracking.
+[Auto Math Facts](https://automathfacts.com) is a voice-only practice app for addition, subtraction and multiplication. Each student has a separate practice history and a mastery score for each operation.
 
-Built for **Miles** and **Violet** — each user's history is saved across sessions.
+## Active application
+
+The deployed application lives in [web](web/README.md). Start there for local setup, architecture, tests and release instructions. See the [automaticity guide](web/AUTOMATICITY.md) for scoring and scheduling and the [browser test guide](web/BROWSER-TESTS.md) for repeatable practice flows.
+
+The [design review](design-review) is a separate prototype. It uses sample data and shares some production components. Its screens and scheduling rules may differ from the published app.
+
+## Legacy desktop application
+
+The Python files in this directory are retained for existing desktop installations. They use a separate SQLite database and scoring model. The following instructions apply only to the desktop version. Run its isolated mastery checks with `python -B -m unittest test_desktop_mastery`.
 
 ## Features
 

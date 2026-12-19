@@ -98,5 +98,6 @@ test('practice entry uses chosen weakest facts, while repeat and resume preserve
   context.practiceFactIds=new Set(['mul-3-3']);context.start();
   assert.deepEqual(Array.from(saved.session.factIds),['mul-7-8','mul-8-7'],'resuming cannot silently change active round');
   context.automaticityRef.current=A.endAutomaticSession(saved);context.phase='results';context.start();
-  assert.deepEqual(Array.from(saved.session.factIds),['mul-2-2'],'Repeat uses the recorded selection');
+  assert.deepEqual(Array.from(saved.session.factIds),['mul-7-8','mul-8-7'],'Repeat uses the completed session even if setup has since changed');
+  assert.equal(saved.session.targetCount,20);
 });

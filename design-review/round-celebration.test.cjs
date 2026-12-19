@@ -99,17 +99,17 @@ test('wrapper celebrates only completed rounds with strictly more than 80% corre
   assert.equal(shouldCelebrateRound(round(Array(9).fill('slow').concat('untimed'))), true);
 });
 
-test('parent rerenders and new callback identities do not extend the eight-second duration or restart audio', () => {
+test('parent rerenders and new callback identities do not extend the configured duration or restart audio', () => {
   const h = harness(); let oldFinished = 0, latestFinished = 0;
   h.render({ choice, onFinished: () => oldFinished++ });
   assert.equal(h.timers.size, 1);
-  assert.equal([...h.timers.values()][0].at, 8000);
+  assert.equal([...h.timers.values()][0].at, music.CELEBRATION_MS);
   h.advance(3000);
   h.render({ choice: { ...choice }, onFinished: () => latestFinished++ });
   assert.equal(h.timers.size, 1);
-  assert.equal([...h.timers.values()][0].at, 8000);
+  assert.equal([...h.timers.values()][0].at, music.CELEBRATION_MS);
   assert.equal(h.voices.length, 1);
-  h.advance(4999);
+  h.advance(music.CELEBRATION_MS - 3001);
   assert.equal(latestFinished, 0);
   h.advance(1);
   assert.equal(oldFinished, 0);
@@ -130,8 +130,8 @@ test('Mute stops audio immediately while preserving the visible celebration and 
   assert.equal(h.voices[0].active, false);
   assert.equal(h.voices[0].stops, 1);
   assert.ok(h.status());
-  assert.equal([...h.timers.values()][0].at, 8000);
-  h.advance(7000);
+  assert.equal([...h.timers.values()][0].at, music.CELEBRATION_MS);
+  h.advance(music.CELEBRATION_MS - 1000);
   assert.equal(finished, 1);
   h.unmount();
   assert.equal(h.voices[0].stops, 1);
@@ -146,7 +146,7 @@ test('dismissal and navigation cleanup cancel the expiry timer and all celebrati
   assert.equal(dismissed, 1);
   assert.equal(h.timers.size, 0);
   assert.ok(h.voices.every(voice => !voice.active && voice.stops === 1));
-  h.advance(10000);
+  h.advance(music.CELEBRATION_MS + 1000);
   assert.equal(dismissed, 1);
 });
 

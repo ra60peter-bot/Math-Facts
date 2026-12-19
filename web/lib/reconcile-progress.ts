@@ -129,6 +129,11 @@ export function reconcileProgress(remote: AutomaticProgress, local: AutomaticPro
     } else if (fact.everVerifiedAutomatic && !prior.everVerifiedAutomatic) {
       facts[id] = { ...prior, everVerifiedAutomatic: true };
     }
+    // Preserve an earned comeback, but never transfer a provisional miss
+    // from a superseded or disputed answer onto the winning checkpoint.
+    if ((fact.madeComeback || prior?.madeComeback) && !facts[id].madeComeback) {
+      facts[id] = { ...facts[id], madeComeback: true };
+    }
   }
   const missing = ordered.filter(e => incoming.has(e.id) && !remoteEvents.has(e.id)
     && (facts[e.factId]?.latest?.completedAt ?? -Infinity) < e.completedAt);
@@ -160,8 +165,23 @@ export function reconcileProgress(remote: AutomaticProgress, local: AutomaticPro
     const index = merged.findIndex(e => e.at > retry.anchorAt && e.at >= firstKept);
     recovered[id] = { ...fact, pendingRetry: { ...retry, afterCompletion: index < 0 ? merged.length : index } };
   }
+  // Retain completed challenges when two devices practice different subjects
+  // or one device replays an earlier checkpoint of the same day's challenge.
+  const challenges = { ...server.challenges };
+  const titles = { ...server.titles };
+  for (const op of ["add", "sub", "mul"] as const) {
+    const title = device.titles?.[op];
+    if (title) titles[op] = { table: titles[op]?.table ?? title.table, champion: !!(titles[op]?.champion || title.champion) };
+    const other = device.challenges?.[op], saved = challenges[op];
+    if (!other) continue;
+    if (!saved || (saved.key === other.key ? other.completed && !saved.completed : other.startedAt > saved.startedAt)) {
+      challenges[op] = other;
+    }
+  }
   return compactProgress({
     ...server, facts: recovered, events: ordered.filter(e => !unfinished.has(e.sessionId)),
+    ...(Object.keys(challenges).length ? { challenges } : {}),
+    ...(Object.keys(titles).length ? { titles } : {}),
     displacedEvents: ordered.filter(e => unfinished.has(e.sessionId)),
     exposures: exposures.sort((a,b) => a.at - b.at), completions: merged,
     session: winner.session, answerExposure: winner.answerExposure,

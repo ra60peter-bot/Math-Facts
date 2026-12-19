@@ -272,6 +272,10 @@ test("an incomplete report hides partial metrics and the finished report keeps t
     "../lib/progress-report": {
       reportOperations: { mul: "Multiplication", add: "Addition" }, reportLabels: {},
       progressNarrative: () => ["All sessions accounted for."],
+      progressInsights: () => ({
+        accuracy: { title: "Accuracy ready" }, speed: { title: "Speed ready" },
+        focus: { title: "Check your recall", cards: [], showFacts: false },
+      }),
       buildProgressReport: operation => {
         rendered = operation;
         return { facts: [], counts: {}, averageMs: null, accuracy: null, total: 121 };
@@ -285,7 +289,10 @@ test("an incomplete report hides partial metrics and the finished report keeps t
   assert.equal(rendered, undefined);
   assert.match(waiting, /Loading full progress report/);
   assert.doesNotMatch(waiting, /History accuracy/);
+  assert.doesNotMatch(waiting, /Accuracy ready|Speed ready|Check your recall/);
   const ready = render(null);
   assert.equal(rendered, "mul");
   assert.match(ready, /All 121 multiplication facts/);
+  assert.match(ready, /Accuracy ready/);
+  assert.doesNotMatch(ready, /Practice these facts|Practice this fact/);
 });

@@ -18,11 +18,19 @@ export function hasComparableTime(attempt: Attempt) {
   return isScoredAttempt(attempt) && !isTimeout(attempt) && !attempt.audit?.retry && attempt.audit?.timingReliable !== false && Number.isFinite(attempt.responseMs) && attempt.responseMs > 0;
 }
 export function responseSeconds(ms: number) {
-  // A slow response 1–4 ms past the goal would otherwise read “Slow! 1.50”.
+  // Avoid displaying 1.50 for a response just beyond the automaticity goal.
   const goal = AUTOMATICITY_CONFIG.automaticityTargetMs;
   const seconds = ms / 1000, rounded = seconds.toFixed(2);
   return ms > goal && rounded === (goal / 1000).toFixed(2) ? seconds.toFixed(3) : rounded;
 }
+// Use the same wording before and after a recognition result becomes final.
+export function timedCorrectFeedback(ms: number) {
+  const elapsed = responseSeconds(ms);
+  return ms <= AUTOMATICITY_CONFIG.automaticityTargetMs
+    ? { text: `Correct! ⚡ · ${elapsed} seconds`, tone: "good" as const }
+    : { text: `Correct! · ${elapsed} seconds · Building speed`, tone: "slow" as const };
+}
+
 export function practiceMetrics<T extends Attempt>(attempts: T[]) {
   const scored = attempts.filter(isScoredAttempt), timed = scored.filter(hasComparableTime);
   const mean = (values: T[]) => values.length ? values.reduce((sum, a) => sum + a.responseMs, 0) / values.length : null;

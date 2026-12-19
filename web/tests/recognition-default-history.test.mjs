@@ -52,7 +52,8 @@ test('owner-only views skip loading the model and explicit engine changes surviv
 test('expanded history shows the original wrong answer, correct answers, and missing transcript distinctly',()=>{
  let state=0;
  const exports={};
- const history=source.slice(source.indexOf('function SessionHistory('),source.indexOf('async function accountRequest('));
+ const component=fs.readFileSync(new URL('../components/session-history.tsx',import.meta.url),'utf8');
+ const history=component.slice(component.indexOf('function SessionHistory('));
  vm.runInNewContext(compile(history+'\n exports.SessionHistory=SessionHistory;'),{exports,...metricExports,React:{createElement,Fragment},Fragment,
   useState:initial=>[++state===2?'session':initial,()=>{}],useId:()=> 'history',operationLabel:()=> 'Multiplication',
   sortHistoryAttempts:attempts=>attempts.map((attempt,index)=>({attempt,questionNumber:index+1})),historyResult:a=>a.answerCorrect?'correct':'wrong',

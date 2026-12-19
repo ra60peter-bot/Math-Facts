@@ -1,5 +1,5 @@
 import { AUTOMATICITY_CONFIG as C } from "./automaticity-config";
-import type { FactCard } from "./cards";
+import { makeCards, type FactCard } from "./cards";
 import type { CardState, Operation } from "./learning";
 
 const DAY = 86400000;
@@ -12,6 +12,7 @@ export type AutomaticFact = {
   id: string; familyId: string; stage: LearningStage; dueAt: number | null; intervalLevel: number;
   coldStreak: number; coldDates: string[]; firstColdAt: number | null; lastColdAt: number | null; lastColdDate: string | null;
   everVerifiedAutomatic: boolean; latest: AttemptEvent | null; pendingRetry: Retry | null; trainingSince: number | null;
+  missedBefore?: boolean; madeComeback?: boolean;
   legacy?: { attempts: number; state: string; lastResponseMs: number | null };
 };
 export type Exposure = { factId: string; familyId: string; answer: number; at: number; date: string; kind: "prompt" | "answer" | "legacy"; presentationId?: string };
@@ -25,12 +26,17 @@ export type AttemptEvent = {
 };
 export type AutomaticSession = {
   id: string; startedAt: number; endedAt: number | null; operation: Operation; factIds: string[]; targetCount: number;
+  challengeKey?: string;
   counts: Record<string, number>; fastStreaks: Record<string, number>; active: string[]; finished: string[];
   allocationPosition: number; coverageOrder: string[]; presentedCount: number; gradedCount: number;
   current: Presentation | null; status: "active" | "paused" | "ended";
 };
+export type ChallengeRecord = { key: string; startedAt: number; factIds: string[]; completed: boolean };
 export type AutomaticProgress = {
   version: 1; learnerId: string; timeZone: string; revision: number; updatedAt: number;
+  // One optional daily set per operation. Regular rounds never overwrite it.
+  challenges?: Partial<Record<Operation, ChallengeRecord>>;
+  titles?: Partial<Record<Operation, { table?: number; champion?: boolean }>>;
   facts: Record<string, AutomaticFact>; exposures: Exposure[]; events: AttemptEvent[];
   // Other devices can still append to these rounds. Only completed rounds
   // belong in the immutable archive.
@@ -97,7 +103,11 @@ export function classifyResult(input: { correct: boolean; responseMs: number; as
   if (input.responseMs <= C.automaticityTargetMs) return "FAST_CORRECT";
   return input.responseMs <= C.verySlowThresholdMs ? "SLOW_CORRECT" : "VERY_SLOW_CORRECT";
 }
-export function startAutomaticSession(progress: AutomaticProgress, options: { id: string; cards: FactCard[]; operation: Operation; targetCount: number }, clock: Clock = Date.now, random = Math.random) {
+export function challengeKeyFor(operation: Operation, now: number, timeZone: string) {
+  return operation + "/" + practiceDate(now, timeZone);
+}
+
+export function startAutomaticSession(progress: AutomaticProgress, options: { id: string; cards: FactCard[]; operation: Operation; targetCount: number; challengeKey?: string }, clock: Clock = Date.now, random = Math.random) {
   // Resume unfinished work without resetting its count or warm streaks.
   if (progress.session && progress.session.status !== "ended") return resumeAutomaticSession(progress, clock);
   const next = copy(progress, clock());
@@ -107,12 +117,23 @@ export function startAutomaticSession(progress: AutomaticProgress, options: { id
   const order = [...ids];
   for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
   next.session = { id: options.id, startedAt: clock(), endedAt: null, operation: options.operation, factIds: ids, targetCount: options.targetCount, counts: {}, fastStreaks: {}, active: [], finished: [], allocationPosition: 0, coverageOrder: order, presentedCount: 0, gradedCount: 0, current: null, status: "active" };
+  if (options.challengeKey && options.targetCount === C.dailyChallengeQuestions &&
+      ids.length === C.dailyChallengeFacts && new Set(ids).size === ids.length &&
+      options.cards.every(card => card.operation === options.operation) &&
+      options.challengeKey === challengeKeyFor(options.operation, next.session.startedAt, next.timeZone)) {
+    const prior = progress.challenges?.[options.operation];
+    next.session.challengeKey = options.challengeKey;
+    next.challenges = { ...progress.challenges, [options.operation]: {
+      key: options.challengeKey, startedAt: next.session.startedAt, factIds: ids,
+      completed: prior?.key === options.challengeKey && prior.completed,
+    } };
+  }
   return next;
 }
 function dueForCheck(fact: AutomaticFact | undefined, now: number) {
   return fact?.dueAt != null && fact.dueAt <= now + C.dailyToleranceMs;
 }
-function coldEligibility(progress: AutomaticProgress, now: number) {
+export function coldEligibility(progress: AutomaticProgress, now: number) {
   const date = practiceDate(now, progress.timeZone);
   // Scan once per selection. Yesterday's final prompt, its completion and the
   // due time all use the same tolerance, including across session boundaries.
@@ -240,6 +261,23 @@ export function presentQuestion(progress: AutomaticProgress, selection: Extract<
   return next;
 }
 export type AttemptInput = { presentationId: string; correct: boolean; responseMs: number; assisted?: boolean; firstAnswerCorrect?: boolean; timeout?: boolean; invalid?: boolean; abandoned?: boolean; heard?: string; timingReliable?: boolean; retry?: boolean; disputed?: boolean; unrecognized?: boolean; confirmedWrong?: boolean };
+
+// Check the full operation only when a fact crosses the mastery boundary.
+// A previous release may already have verified the whole table before a lapse.
+function keepMasteryTitles(next: AutomaticProgress, previous: AutomaticProgress, card: FactCard) {
+  const prior = previous.facts[card.id].stage === "MAINTENANCE";
+  if (prior === (next.facts[card.id].stage === "MAINTENANCE")) return;
+  const titles = previous.titles?.[card.operation];
+  if (titles?.champion) return;
+  const deck = makeCards(card.operation);
+  const evidence = prior ? previous : next;
+  const mastered = (f: FactCard) => evidence.facts[f.id]?.stage === "MAINTENANCE";
+  const group = deck.filter(f => f.a === card.a);
+  const table = titles?.table ?? (group.length >= 5 && group.every(mastered) ? card.a : undefined);
+  const champion = deck.every(mastered);
+  if (table !== titles?.table || champion) next.titles = { ...previous.titles, [card.operation]: { table, champion } };
+}
+
 export function applyAttemptResult(progress: AutomaticProgress, input: AttemptInput, clock: Clock = Date.now): AutomaticProgress {
   const session = progress.session, presentation = session?.current;
   if (!session || session.status === "ended" || !presentation || presentation.id !== input.presentationId || progress.events.some(e => e.id === input.presentationId)) return progress;
@@ -263,6 +301,7 @@ export function applyAttemptResult(progress: AutomaticProgress, input: AttemptIn
   s.fastStreaks = { ...s.fastStreaks };
   s.finished = [...s.finished];
   if (result !== "FAST_CORRECT") {
+    if (result === "WRONG_OR_ASSISTED") fact.missedBefore = true;
     s.finished = s.finished.filter(id => id !== fact.id);
     fact.stage = "TRAINING"; fact.trainingSince ??= now;
     fact.coldStreak = 0; fact.coldDates = []; fact.firstColdAt = null; fact.intervalLevel = 0;
@@ -277,6 +316,7 @@ export function applyAttemptResult(progress: AutomaticProgress, input: AttemptIn
       fact.dueAt = now + C.crossDayIntervalsDays[fact.intervalLevel] * DAY;
       const verified = fact.coldStreak >= C.coldSuccessesRequiredForVerification && new Set(fact.coldDates).size >= C.coldSuccessesRequiredForVerification && now - fact.firstColdAt >= C.minimumVerificationSpanMs;
       fact.stage = verified ? "MAINTENANCE" : "VERIFYING"; fact.everVerifiedAutomatic ||= verified;
+      if (verified && fact.missedBefore) fact.madeComeback = true;
       fact.pendingRetry = null; fact.trainingSince = null; s.finished.push(fact.id);
     }
   } else if (fact.stage === "UNASSESSED") {
@@ -289,6 +329,7 @@ export function applyAttemptResult(progress: AutomaticProgress, input: AttemptIn
     } else fact.pendingRetry = { ...C.firstFastTrainingSuccessRetry, anchorAt: now, afterCompletion: next.completions.length };
   }
   if (s.finished.includes(fact.id)) s.active = s.active.filter(id => id !== fact.id);
+  keepMasteryTitles(next, progress, presentation.fact);
   return next;
 }
 export function beginAnswerExposure(progress: AutomaticProgress, card: FactCard, clock: Clock = Date.now) {
@@ -316,6 +357,11 @@ export function resumeAutomaticSession(progress: AutomaticProgress, clock: Clock
 export function endAutomaticSession(progress: AutomaticProgress, clock: Clock = Date.now) {
   const next = resumeAutomaticSession(progress, clock);
   if (next.session) { next.session.status = "ended"; next.session.endedAt = clock(); }
+  const s = next.session;
+  if (s?.challengeKey && s.gradedCount === C.dailyChallengeQuestions) {
+    const record = next.challenges?.[s.operation];
+    if (record?.key === s.challengeKey) next.challenges = { ...next.challenges, [s.operation]: { ...record, completed: true } };
+  }
   return next;
 }
 export function pauseAutomaticSession(progress: AutomaticProgress, clock: Clock = Date.now) {

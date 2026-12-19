@@ -607,115 +607,66 @@ class Database:
     # ── Mastery Score ──────────────────────────────────────────────────
 
     def compute_mastery_score(self, user_id, op="mul"):
-        """Compute a 0–1000 mastery score for a user on a given operation.
+        """Return (score, total_facts, mastered_count, attempted_count) for one deck.
 
-        Each fact contributes up to (1000 / total_facts) points.
-        - Mastered + rolling_avg ≤ 1500ms → full points
-        - Partial credit for non-mastered facts based on:
-            accuracy  (60%): total_correct / total_attempts
-            speed     (25%): linear scale 1500ms=1.0 → 5000ms=0.0
-            consistency(15%): consecutive_correct / 5, capped at 1.0
-        - Unattempted facts → 0 points
-
-        Returns: (score, total_facts, mastered_count, attempted_count)
+        Each fact has equal weight. Partial credit combines accuracy (60%),
+        speed on correct responses (25%) and a streak of up to five (15%).
+        Only a full deck of fast, mastered facts earns 1000.
         """
         with self._lock:
-            # Get all cards for this operation
-            cards = self.conn.execute(
-                "SELECT id FROM cards WHERE op=?", (op,)
-            ).fetchall()
-            total_facts = len(cards)
-            if total_facts == 0:
-                return (0, 0, 0, 0)
-
-            card_ids = [c["id"] for c in cards]
-
-            # Get user states for these cards
-            placeholders = ",".join("?" * len(card_ids))
-            states = self.conn.execute(
-                f"SELECT * FROM user_card_state WHERE user_id=? AND card_id IN ({placeholders})",
-                [user_id] + card_ids,
+            rows = self.conn.execute(
+                """SELECT s.total_attempts, s.total_correct, s.consecutive_correct,
+                          s.rolling_avg_ms, s.last_response_ms, s.state
+                   FROM cards AS c
+                   LEFT JOIN user_card_state AS s ON s.card_id=c.id AND s.user_id=?
+                   WHERE c.op=?""",
+                (user_id, op),
             ).fetchall()
 
-            state_map = {row["card_id"]: row for row in states}
+        total_facts = len(rows)
+        if not total_facts:
+            return (0, 0, 0, 0)
 
-            points_per_fact = 1000.0 / total_facts
-            total_score = 0.0
-            mastered_count = 0
-            attempted_count = 0
+        credit = 0.0
+        mastered_count = attempted_count = fast_mastered_count = 0
+        for row in rows:
+            attempts = row["total_attempts"] or 0
+            if attempts <= 0:
+                continue
+            attempted_count += 1
+            correct = row["total_correct"] or 0
+            if correct <= 0:
+                continue
 
-            for cid in card_ids:
-                row = state_map.get(cid)
-                if row is None or row["total_attempts"] == 0:
+            accuracy = correct / attempts
+            streak = row["consecutive_correct"] or 0
+            average = row["rolling_avg_ms"] or 0
+            last = row["last_response_ms"] or 0
+            # The desktop rolling average includes mistakes. For mixed results
+            # only the latest answer has an individually identifiable time.
+            timed_correct = streak > 0 and average > 0 and last > 0
+            response_ms = average if correct == attempts else last
+            mastered = row["state"] == "mastered" or (
+                timed_correct and accuracy >= 0.90 and response_ms <= 2000 and streak >= 3
+            )
+            if mastered:
+                mastered_count += 1
+                if timed_correct and response_ms <= 1500:
+                    fast_mastered_count += 1
+                    credit += 1.0
                     continue
 
-                attempted_count += 1
-                state = row["state"] or "learning"
-                rolling_avg = row["rolling_avg_ms"] or 0
-                total_attempts = row["total_attempts"] or 0
-                total_correct = row["total_correct"] or 0
-                consec_correct = row["consecutive_correct"] or 0
+            speed = 0.0
+            if timed_correct:
+                speed = min(1.0, max(0.0, (5000 - response_ms) / 3500))
+            consistency = min(streak / 5.0, 1.0)
+            credit += 0.60 * accuracy + 0.25 * speed + 0.15 * consistency
 
-                # Determine if card should be considered "mastered" for display purposes
-                # A card is considered mastered if:
-                # 1. It's in "mastered" state in DB, OR
-                # 2. It meets performance thresholds (high accuracy, good speed, consistency)
-                is_display_mastered = (state == "mastered")
-                
-                # Additionally, consider a card "mastered" for display if it has:
-                # - High accuracy (≥90% correct)
-                # - Reasonable speed (rolling_avg ≤ 2000ms)
-                # - Good consistency (at least 3 consecutive correct)
-                accuracy = total_correct / total_attempts if total_attempts > 0 else 0
-                if (not is_display_mastered and 
-                    accuracy >= 0.90 and 
-                    rolling_avg <= 2000 and 
-                    consec_correct >= 3):
-                    is_display_mastered = True
-
-                if is_display_mastered:
-                    mastered_count += 1
-                    # Award points based on performance
-                    if rolling_avg <= 1500:
-                        total_score += points_per_fact
-                    else:
-                        # Still award partial points based on accuracy, speed, and consistency
-                        # Accuracy component (60%)
-                        accuracy = total_correct / total_attempts if total_attempts > 0 else 0
-                        
-                        # Speed component (25%): ≤1500ms → 1.0, ≥5000ms → 0.0
-                        if rolling_avg <= 1500:
-                            speed = 1.0
-                        elif rolling_avg >= 5000:
-                            speed = 0.0
-                        else:
-                            speed = 1.0 - (rolling_avg - 1500) / 3500
-
-                        # Consistency component (15%): consec_correct / 5, max 1.0
-                        consistency = min(consec_correct / 5.0, 1.0)
-
-                        partial = (0.60 * accuracy) + (0.25 * speed) + (0.15 * consistency)
-                        total_score += points_per_fact * partial
-                else:
-                    # Not considered mastered for display - calculate partial score normally
-                    # Accuracy component (60%)
-                    accuracy = total_correct / total_attempts if total_attempts > 0 else 0
-
-                    # Speed component (25%): ≤1500ms → 1.0, ≥5000ms → 0.0
-                    if rolling_avg <= 1500:
-                        speed = 1.0
-                    elif rolling_avg >= 5000:
-                        speed = 0.0
-                    else:
-                        speed = 1.0 - (rolling_avg - 1500) / 3500
-
-                    # Consistency component (15%): consec_correct / 5, max 1.0
-                    consistency = min(consec_correct / 5.0, 1.0)
-
-                    partial = (0.60 * accuracy) + (0.25 * speed) + (0.15 * consistency)
-                    total_score += points_per_fact * partial
-
-            return (round(total_score), total_facts, mastered_count, attempted_count)
+        # Rounding a nearly complete deck must never award full mastery.
+        score = round(1000 * credit / total_facts)
+        if fast_mastered_count < total_facts:
+            score = min(999, score)
+        return (score, total_facts, mastered_count, attempted_count)
 
     def close(self):
         with self._lock:

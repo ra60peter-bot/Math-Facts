@@ -18,7 +18,7 @@ function load(relative) {
   return exports;
 }
 const jsx = await import('react/jsx-runtime');
-const {buildProgressReport:build,progressNarrative,reportLabels} = load('lib/progress-report.ts');
+const {buildProgressReport:build,progressNarrative,progressInsights,reportLabels} = load('lib/progress-report.ts');
 const A = load('lib/automaticity.ts'), {makeCards} = load('lib/cards.ts');
 const attempt = (id, fact='2 × 3', responseMs=1000, answerCorrect=true, extra={}) => ({id, fact, operation:'mul',responseMs,answerCorrect,at:`2026-09-${id.padStart(2,'0')}T12:00:00Z`,...extra});
 const session = (id, attempts, operation='mul') => ({id,operation,endedAt:`2026-09-${id.padStart(2,'0')}T13:00:00Z`,attempts});
@@ -128,4 +128,101 @@ test('report markup exposes accessible tabs, filters and all fact statuses witho
   assert.match(markup,/All 81 addition facts/);assert.match(markup,/Show facts/);
   for(const label of Object.values(reportLabels)) assert.ok(markup.includes(label));
   assert.doesNotMatch(markup,/Delete|Edit/);
+});
+
+test('the three observations use earned scores, acknowledge small samples and rank only this operation',()=>{
+  const rows=[attempt('1','7 × 9',2400),attempt('2','9 × 7',5000,false,{heard:'No answer heard'}),
+    attempt('3','4 × 5',900,true,{audit:{factId:'mul-4-5',timingReliable:false}}),
+    attempt('4','5 × 6',0,true,{audit:{factId:'mul-5-6',unrecognized:true}})];
+  const other=attempt('5','2 + 2',3000,false,{operation:'add'});
+  const result=build('mul',[session('1',rows),session('2',[other],'add')]);
+  const {accuracy,speed,focus}=progressInsights(result);
+  assert.equal(accuracy.title,'2 of 3 correct');
+  assert.equal(speed.title,'2.40s');
+  assert.match(speed.detail,/One timed/);
+  assert.deepEqual(Array.from(focus.cards,c=>c.id),['mul-9-7','mul-7-9','mul-4-5']);
+  assert.equal(focus.showFacts,true);
+  assert.equal(progressInsights(build('mul',[session('1',[rows[1]])])).speed.title,'Accuracy first');
+});
+
+test('latest accuracy groups omit empty rounds and speed requires three matching ordered facts',()=>{
+  const earlier=session('1',[
+    attempt('1','7 × 9',1000),attempt('2','7 × 9',1000),attempt('3','9 × 7',1500),
+    attempt('4','2 × 6',2000),attempt('5','4 × 3',3800),
+  ]);
+  const latest=session('3',[
+    attempt('6','7 × 9',600),attempt('7','9 × 7',1200),attempt('8','9 × 7',1200),
+    attempt('9','2 × 6',1200),attempt('10','7 × 5',1000,false),
+  ]);
+  const report=build('mul',[latest,session('2',[]),earlier]);
+  assert.equal(report.speedComparison.count,3);
+  assert.equal(report.speedComparison.previousMs,1500);
+  assert.equal(report.speedComparison.recentMs,1000);
+  const {accuracy,speed}=progressInsights(report);
+  assert.equal(accuracy.title,'80% correct');
+  assert.match(accuracy.detail,/100%/);
+  assert.equal(speed.title,'1.00s average');
+  assert.match(speed.detail,/1.50s on the same 3 facts/);
+  for (const flags of [{timingReliable:false},{retry:true},{disputed:true},{assisted:true}]) {
+    const filtered=session('3',latest.attempts.map(a=>a.id==='9'?{...a,audit:{...flags,factId:'mul-2-6'}}:a));
+    assert.equal(build('mul',[earlier,filtered]).speedComparison,null);
+  }
+  assert.equal(build('mul',[earlier,session('3',latest.attempts.map(a=>a.id==='9'?{...a,fact:'6 × 2'}:a))]).speedComparison,null);
+});
+
+test('disputes supersede stale grades and another learner’s audit cannot change insights',()=>{
+  const p=A.createAutomaticProgress('alice',makeCards('mul'));
+  const item=attempt('1','7 × 6',1050);
+  const disputed={...item,audit:{disputed:true,learnerId:'alice',factId:'mul-7-6'}};
+  const other=attempt('2','4 × 6',900,true,{audit:{learnerId:'bob',factId:'mul-4-6'}});
+  const wrong=attempt('3','4 × 2',1000,false);
+  const copy={...wrong, audit:{disputed:true,learnerId:'bob',factId:'mul-4-2'}};
+  for(const rows of [[item,disputed,other,copy,wrong,wrong],[disputed,wrong,other,copy,item]]) {
+    const report=build('mul',[session('1',rows)],p);
+    assert.equal(report.count,1);
+    assert.equal(report.averageMs,null);
+    assert.equal(report.practiced,1);
+    assert.deepEqual(Array.from(progressInsights(report).focus.cards,c=>c.id),['mul-4-2']);
+  }
+});
+
+test('new students get a small distinct focus set and no invented trend; verification prompts stay hidden',()=>{
+  for(const operation of ['add','sub','mul']) {
+    const empty=progressInsights(build(operation,[]));
+    assert.equal(empty.accuracy.title,'Ready to start');
+    assert.doesNotMatch(JSON.stringify(empty),/0\.00s|%|faster|improved/);
+    const first=empty.focus.cards;
+    assert.equal(first.length,3);
+    assert.equal(new Set(first.map(c=>c.id)).size,3);
+    assert.equal(new Set(first.map(c=>c.a)).size,3);
+    assert.equal(new Set(first.map(c=>c.b)).size,3);
+    assert.ok(first.every(c=>c.operation===operation));
+    const saved=A.createAutomaticProgress('learner',makeCards(operation));
+    for (const f of Object.values(saved.facts)) f.stage='MAINTENANCE';
+    const mastered=progressInsights(build(operation,[],saved));
+    assert.equal(mastered.focus.showFacts,false);
+    assert.equal(mastered.focus.title,'Keep your skills sharp');
+  }
+});
+
+test('report shows insights, map, subject achievements and expandable history in sequence and gates practice actions',()=>{
+  const {HistoryProgress}=load('components/history-progress.tsx');
+  const render=extra=>renderToStaticMarkup(React.createElement(HistoryProgress,{
+    name:'Alex',initialTab:'report',initialOperation:'mul',
+    sessions:[session('1',[attempt('1','2 × 3',3100),attempt('2','5 × 6',1000,false)])],
+    achievements:op=>React.createElement('h3',null,'Awards '+op),...extra,
+  }));
+  const actions={onPractice:()=>{},onPracticeFacts:()=>{}};
+  const full=render(actions);
+  const labels=['How you’re doing','Practice these facts','Your fact mastery map','Awards mul','Full progress summary','Detailed fact history'];
+  const positions=labels.map(title=>full.indexOf(title));
+  assert.ok(positions.every((p,i)=>p>=0&&(!i||positions[i-1]<p)));
+  assert.match(full,/<details class="report-more"><summary>Full progress summary/);
+  assert.match(full,/<details class="fact-details"><summary>Detailed fact history/);
+  assert.match(full,/aria-label="Practice 2 × 3"/);
+  for (const extra of [{},{...actions,practicePaused:true}]) {
+    const html=render(extra);
+    assert.doesNotMatch(html,/Practice these facts|Practice this fact|aria-label="Practice 2 × 3"/);
+    assert.equal(html.includes('Finish your open round'),Boolean(extra.practicePaused));
+  }
 });

@@ -13,6 +13,8 @@ export const AUTOMATICITY_CONFIG = {
   // A short daily round at a regular time should still qualify tomorrow.
   // A different local practice date is required as well.
   dailyToleranceMs: 30 * 60 * 1000,
+  dailyChallengeFacts: 5,
+  dailyChallengeQuestions: 10,
   coldSuccessesRequiredForVerification: 4,
   minimumVerificationSpanMs: 7 * 24 * 60 * 60 * 1000,
   recentAnswerPrimingWindow: 3,

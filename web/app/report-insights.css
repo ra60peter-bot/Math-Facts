@@ -1,0 +1,201 @@
+.history-progress {
+  container: history / inline-size;
+  min-width: 0;
+}
+.history-progress .report-heading h2 {
+  overflow-wrap: anywhere;
+}
+.report-insights {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: clamp(16px, 2.5vw, 26px);
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  column-gap: 24px;
+  row-gap: 14px;
+}
+.report-insights h3,
+.report-insights h4,
+.report-insights p,
+.report-focus ul {
+  margin: 0;
+}
+.report-insights h3 {
+  font-size: 1.15rem;
+  letter-spacing: -.02em;
+}
+.report-insights h4 {
+  color: var(--muted);
+  font-size: .87rem;
+  font-weight: 600;
+}
+.report-insights p {
+  font-size: .91rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.report-insight-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-self: start;
+}
+.report-insight-pair strong {
+  display: block;
+  margin: 4px 0;
+  font-size: clamp(1.2rem, 2.45cqi, 1.7rem);
+  line-height: 1.25;
+  letter-spacing: -.025em;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+}
+.report-focus {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 12px;
+  padding-inline-start: 24px;
+  border-inline-start: 1px solid var(--line);
+}
+.report-focus h4 {
+  color: var(--ink);
+  font-size: 1.03rem;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.report-focus ul {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  list-style: none;
+  padding: 0;
+  margin-bottom: 6px;
+}
+.report-focus li {
+  color: var(--yellow);
+  background: var(--notice-bg);
+  font-size: 1rem;
+  font-weight: 700;
+  border-radius: 7px;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+.report-focus .report-paused-note {
+  color: var(--yellow);
+  font-weight: 600;
+}
+.history-progress .fact-map {
+  margin: 20px 0;
+}
+.history-progress .fact-map .table-scroll {
+  max-height: min(66dvh, 660px);
+  scroll-padding: 52px 8px 8px 56px;
+}
+.history-progress .fact-map-table {
+  min-width: 593px;
+}
+.history-progress .fact-map-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 1;
+}
+.history-progress .fact-map-table th:first-child {
+  left: 0;
+}
+.history-progress .fact-map-table tbody th {
+  top: auto;
+}
+.history-progress .fact-map-table thead th:first-child {
+  z-index: 2;
+}
+.history-progress .report-more,
+.history-progress .fact-details {
+  margin: 0;
+  padding-block: 4px;
+  border-top: 1px solid var(--line);
+}
+.history-progress .report-more > summary,
+.history-progress .fact-details > summary {
+  padding: 14px 0;
+  font-weight: 700;
+  color: var(--blue);
+  cursor: pointer;
+}
+.history-progress .report-more .report-story {
+  padding: 0;
+  border: 0;
+  margin: 0 0 18px;
+  background: transparent;
+}
+.history-progress .report-stats {
+  margin: 6px 0 16px;
+}
+.history-progress .report-table th[scope="row"] {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+.history-progress :is(summary, .table-scroll, .fact-map-table button):focus-visible {
+  outline: 3px solid var(--yellow);
+  outline-offset: 2px;
+}
+@container history (max-width: 760px) {
+  .report-insights {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .report-focus {
+    grid-area: auto;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    padding: 14px 0 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+  .report-focus .button {
+    flex-shrink: 0;
+  }
+  .history-progress .report-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+@container history (max-width: 515px) {
+  .report-insight-pair {
+    gap: 12px;
+  }
+  .report-insight-pair h4 {
+    font-size: .8rem;
+  }
+  .report-insights p {
+    font-size: .85rem;
+  }
+  .report-focus {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .history-progress .report-heading {
+    gap: 8px;
+  }
+  .history-progress .report-heading label,
+  .history-progress .report-heading select {
+    width: 100%;
+  }
+  .history-progress .report-stats dd {
+    font-size: 1.3rem;
+  }
+  .history-progress .report-stats > div {
+    padding: 10px;
+  }
+}
+@container history (max-width: 325px) {
+  .report-insight-pair {
+    grid-template-columns: 1fr;
+  }
+}

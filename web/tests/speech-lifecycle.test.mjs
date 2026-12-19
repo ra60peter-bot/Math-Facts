@@ -20,10 +20,11 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root, "lib/speec
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: speech.exports, require: () => parser.exports });
 const source = fs.readFileSync(path.join(root, "components/math-facts-app.tsx"), "utf8");
-const start = source.indexOf("  const startListening = useCallback(");
-const end = source.indexOf("  useEffect(() => { startListeningRef", start);
+const recognitionSource = fs.readFileSync(path.join(root, "components/use-answer-recognition.ts"), "utf8");
+const start = recognitionSource.indexOf("  const startListening = useCallback(");
+const end = recognitionSource.indexOf("  return startListening;", start);
 assert.ok(start > 0 && end > start);
-const compiled = ts.transpileModule(source.slice(start, end) + "\nglobalThis.listen = startListening;", {
+const compiled = ts.transpileModule(recognitionSource.slice(start, end) + "\nglobalThis.listen = startListening;", {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
@@ -53,7 +54,7 @@ function harness() {
     setListenState: value => statuses.push(value),
     parseSpokenNumber: parser.exports.parseSpokenNumber,
     isNumberPrefix: parser.exports.isNumberPrefix,
-    responseSeconds: metrics.exports.responseSeconds,
+    timedCorrectFeedback: metrics.exports.timedCorrectFeedback,
     normalizeSpokenPhrase: parser.exports.normalizeSpokenPhrase,
     readNumberResult: speech.exports.readNumberResult,
     addNumberHints: speech.exports.addNumberHints,
@@ -355,7 +356,7 @@ test("live numeric feedback appears immediately without prematurely saving a par
   assert.equal(h.feedback.at(-1),null);
   assert.equal(h.answers.length, 0);
   h.clock(800); h.recognition.onspeechstart(); h.result("twenty eight");
-  assert.equal(h.feedback.at(-1).text, "Correct! · 0.80 seconds");
+  assert.equal(h.feedback.at(-1).text, "Correct! ⚡ · 0.80 seconds");
   assert.equal(h.answers.length, 0);
   h.clock(1800); h.result("twenty eight", true);
   assert.equal(h.answers.length, 1);
@@ -620,13 +621,13 @@ test("disputing a heard number at the round limit replaces the grade and advance
     persistAutomaticity(progress) { context.automaticityRef.current = progress; },
     pendingWrong: { card: { id: "mul-5-10" }, transcript: "51", attemptId: "wrong", previousState: {totalAttempts:2} },
     statesRef: { current: { "mul-5-10": { totalAttempts: 3 } } },
-    attemptsRef: { current: [{ id: "other" }, last] },
     advance() { assert.equal(context.automaticityRef.current.session.gradedCount, 19); advances++; },
   };
   vm.runInNewContext(code, context); context.accept(); context.accept();
-  assert.equal(context.attemptsRef.current.length, 2);
-  assert.equal(context.attemptsRef.current[1].heard, "51");
-  assert.equal(context.attemptsRef.current[1].audit.disputed, true);
+  const saved = context.automaticityRef.current.events;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].heard, "51");
+  assert.equal(saved[0].disputed, true);
   assert.equal(context.statesRef.current["mul-5-10"].totalAttempts, 2);
   assert.equal(advances, 1);
 });
@@ -649,23 +650,23 @@ test("manual restart invalidates old results and resets the answer guard", () =>
 
 test("practice feedback uses the inclusive 1.5-second cutoff and correct colors", () => {
   const begin = source.indexOf("  const handleResponse = useCallback(");
-  const finish = source.indexOf("  const startListening = useCallback(", begin);
+  const finish = source.indexOf("  const startListening = useAnswerRecognition(", begin);
   const code = ts.transpileModule(source.slice(begin, finish) + "\nglobalThis.respond = handleResponse;", {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText;
   for (const [parsed, elapsed, label, tone, reliable = true, retry = false] of [
     [8, 1499, "Correct!", "good"], [8, 1500, "Correct!", "good"],
-    [8, 1501, "Slow!", "slow"], [7, 700, "Wrong!", "wrong"],
-    [null, 4000, "Wrong!", "wrong"],
+    [8, 1501, "Correct!", "slow"], [7, 700, "Keep practicing", "wrong"],
+    [null, 4000, "Keep practicing", "wrong"],
     [8, 2100, "Correct!", "good", false],
-    [7, 2100, "Wrong!", "wrong", false],
+    [7, 2100, "Keep practicing", "wrong", false],
     [8, 800, "Correct!", "good", true, true],
   ]) {
     let feedback, waitingForNext;
     const timers = [];
     const context = {
       useCallback: fn => fn, answerHandledRef: { current: false },
-      responseSeconds: metrics.exports.responseSeconds,
+      responseSeconds: metrics.exports.responseSeconds, timedCorrectFeedback: metrics.exports.timedCorrectFeedback,
       preferences: {showTimes:false,successSound:false}, retryRef:{current:retry}, beforeAnswerRef:{current:null},
       AUTOMATICITY_CONFIG: {automaticityTargetMs:1500},
       automaticityRef: {current:{session:{current:{id:"presentation",fact:{id:"test"}}}}},
@@ -683,6 +684,8 @@ test("practice feedback uses the inclusive 1.5-second cutoff and correct colors"
     context.respond({ id: "test", a: 3, b: 5, operation: "add" }, parsed === null ? "" : String(parsed), parsed, elapsed, reliable);
     assert.ok(feedback.text.startsWith(label));
     assert.equal(feedback.tone, tone);
+    assert.equal(feedback.text.includes("Building speed"), tone === "slow");
+    assert.equal(feedback.text.includes("⚡"), parsed === 8 && reliable && !retry && elapsed <= 1500);
     assert.ok(feedback.text.includes(`${elapsed === 1501 ? "1.501" : (elapsed / 1000).toFixed(2)} seconds`));
     assert.equal(feedback.text.includes("(estimated)"), !reliable);
     if (tone === "wrong") assert.equal(feedback.correctAnswer, 8);

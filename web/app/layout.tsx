@@ -3,6 +3,9 @@ import { ThemeToggle } from "../components/theme-toggle";
 import "./globals.css";
 import "./redesign.css";
 import "./learning-rewards.css";
+import "./report-insights.css";
+import "./challenges.css";
+import "./practice-setup.css";
 
 export const metadata: Metadata = {
   title: "Auto Math Facts",

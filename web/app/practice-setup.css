@@ -1,0 +1,147 @@
+/* Practice stays one column. The primary action moves to the bottom on phones. */
+.redesign-shell .student-home { max-width: 1040px; }
+.redesign-shell .report-title { margin-bottom: 16px; }
+.redesign-shell .report-title h1 { margin-bottom: 0; }
+.redesign-shell .report-title + .history-progress { margin-top: 0; }
+.redesign-shell .history-progress .report-heading { margin: 14px 0; }
+.redesign-shell .history-progress .history-tabs { margin-bottom: 16px; }
+.home-greeting { margin: 0 0 22px; padding-right: 116px; }
+.home-greeting h1 { overflow-wrap: anywhere; font-size: clamp(28px, 3vw, 36px); margin: 0 0 6px; }
+.home-greeting p, .saved-round p { color: var(--muted); margin: 0; font-size: 15px; }
+.student-home .owner-student-select { margin: 0 0 18px; }
+.student-home .operation-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 12px; }
+.student-home .operation-tabs button { justify-content: center; min-height: 48px; text-align: center; }
+.student-home .operation-tabs button:hover { border-color: var(--blue); }
+.student-home .operation-tabs button[aria-pressed=true] { background: var(--selected); box-shadow: inset 0 -3px var(--blue); }
+.subject-meter {
+  --meter-bg: #f1ecff;
+  --meter-border: #d6c9f3;
+  --meter-ink: #472e80;
+  --meter-active: #7246bc;
+  color: var(--meter-ink); background: var(--meter-bg);
+  border: 1px solid var(--meter-border); border-radius: 16px; padding: 12px 20px 5px;
+}
+:root[data-theme=dark] .subject-meter { --meter-bg: #262337; --meter-border: #55476e; --meter-ink: #eee7ff; --meter-active: #c099ff; }
+.meter-heading, .meter-caption, .picker-heading, .saved-round { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.meter-heading h2 { font-size: 18px; margin: 0; }
+.meter-heading strong { font-size: 28px; font-variant-numeric: tabular-nums; line-height: 1.3; color: var(--yellow); }
+.meter-heading small { font-size: 15px; font-weight: 500; color: var(--meter-ink); }
+.meter-track { background: var(--meter-border); height: 10px; overflow: hidden; border-radius: 10px; margin: 6px 0 1px; }
+.meter-track > div { background: var(--meter-active); height: 100%; border-radius: inherit; }
+.meter-caption { font-size: 14px; }
+.meter-caption .text-button { color: inherit; text-align: right; padding-right: 0; }
+.round-options { display: grid; grid-template-columns: minmax(100px,.54fr) minmax(215px,1.25fr) minmax(200px,1fr); gap: 0 16px; margin-top: 18px; }
+.round-options > label { display: flex; flex-direction: column; gap: 6px; justify-content: flex-end; font-weight: 600; min-width: 0; }
+.round-options select { width: 100%; min-width: 0; height: 48px; font-weight: 500; font-size: 16px; }
+.saved-round { grid-column: 1 / 3; }
+.saved-round button { flex-shrink: 0; }
+.start-dock { grid-area: 1 / 3; display: flex; flex-direction: column-reverse; gap: 6px; }
+.start-dock > span { color: var(--muted); text-align: center; font-size: 14px; }
+.start-dock .start-round { min-height: 48px; font-size: 17px; font-weight: 750; padding: 10px; }
+.start-dock button span { margin-left: 6px; }
+.round-extras, .focus-help { grid-column: 1 / -1; min-width: 0; }
+.round-extras { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; margin-top: 18px; }
+.focus-help { margin-top: 10px; color: var(--muted); font-size: 14px; }
+.fact-picker { padding: 12px 18px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; min-width: 0; }
+.picker-heading { flex-wrap: wrap; gap: 4px 12px; }
+.picker-heading h2 { margin: 0; font-size: 20px; }
+.picker-heading h2 span { display: inline-block; margin-left: 6px; font-size: 14px; font-weight: 500; color: var(--muted); letter-spacing: normal; }
+.picker-actions { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.picker-actions select { width: auto; font-size: 14px; height: 44px; padding: 6px 8px; background: var(--surface-2); }
+.picker-actions .text-button { min-height: 44px; }
+.picker-help { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+.picker-help span { display: none; }
+.picker-window { overflow: auto; max-height: min(68dvh, 630px); scroll-padding: 52px 5px 5px 52px; }
+.picker-window:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+.picker-grid { width: 100%; border-spacing: 0; }
+.picker-grid td, .picker-grid th { padding: 2px; min-width: 48px; }
+.picker-grid th { position: sticky; z-index: 1; text-align: center; background: var(--surface); }
+.picker-grid thead th { top: 0; }
+.picker-grid th:first-child { left: 0; width: 48px; }
+.picker-grid thead th:first-child { z-index: 2; font-size: 22px; }
+.picker-grid button, .picker-grid label {
+  display: grid; position: relative; height: 44px; width: 100%; padding: 0; place-items: center; font-weight: 700;
+  color: var(--ink); background: var(--surface-2); border-radius: 8px; border: 1px solid var(--line); cursor: pointer;
+}
+.picker-grid label { background: var(--page); color: transparent; }
+.picker-grid label:has(:checked) { background: var(--selected); border-color: var(--selected-line); color: var(--teal); }
+.picker-grid button[aria-pressed=true] { color: var(--teal); }
+.picker-grid button[aria-pressed=mixed] { box-shadow: inset 0 -3px var(--yellow); }
+.picker-grid input { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; margin: 0; opacity: 0; cursor: pointer; }
+.picker-grid label:hover, .picker-grid button:hover { border-color: var(--teal); }
+.picker-grid button:focus-visible, .picker-grid label:focus-within { outline: 3px solid var(--yellow); outline-offset: -3px; }
+
+@media (min-width: 851px) {
+  .redesign-shell .sidebar { position: sticky; top: 0; align-self: start; height: 100dvh; overflow-y: auto; }
+  .redesign-shell .sidebar-header, .redesign-shell .sidebar-person { min-width: 0; }
+  .redesign-shell .sidebar-header .avatar-edit { flex: 0 0 46px; }
+  .redesign-shell .sidebar-header .avatar-edit > span:last-child:not(.gumdrop-avatar) { display: none; }
+  .redesign-shell .sidebar-header .current-user-details span { font-size: 10px; letter-spacing: .02em; }
+}
+@media (max-width: 850px) {
+  .redesign-shell { grid-template-columns: minmax(0,1fr); grid-template-rows: auto 1fr; }
+  .redesign-shell .sidebar { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; align-items: center; padding: 8px 16px; }
+  .redesign-shell .sidebar-header { grid-column: 1 / -1; padding: 0 136px 0 0; align-items: center; flex-wrap: nowrap; gap: 8px; }
+  .redesign-shell .sidebar-header .brand { padding-right: 0; }
+  .redesign-shell .sidebar-person { gap: 6px; min-width: 0; justify-content: flex-end; }
+  .redesign-shell .sidebar-person .gumdrop-small { width: 46px; height: 46px; }
+  .sidebar-person .avatar-edit > span:last-child:not(.gumdrop-avatar), .sidebar-person .current-user-details span { display: none; }
+  .redesign-shell .sidebar-navigation { display: contents; }
+  .redesign-shell .nav { grid-column: 1 / -1; gap: 2px; }
+  .redesign-shell .nav button { flex: 1 0 auto; font-size: 14px; min-height: 44px; text-align: center; padding: 8px; }
+  .redesign-shell .account { display: block; grid-column: 2; }
+  .redesign-shell .account button, .redesign-shell .switch-user { font-size: 13px; padding: 6px; min-height: 40px; }
+  .home-greeting { padding: 0; margin-bottom: 16px; }
+  .redesign-shell .main { padding: 22px 18px; }
+}
+@media (max-width: 680px) {
+  .redesign-shell .main { padding: 18px 14px 0; }
+  .redesign-shell .main:not(:has(.student-home)) { padding-bottom: 28px; }
+  .redesign-shell .sidebar { padding: 7px 12px 0; gap: 2px; }
+  .redesign-shell .sidebar-header { padding-right: 48px; min-height: 50px; }
+  .redesign-shell .sidebar-person { flex: 1 1 auto; }
+  .redesign-shell .current-user-details strong { font-size: 14px; overflow-wrap: anywhere; }
+  .redesign-shell .nav button { padding: 6px; font-size: clamp(12px, 3.5vw, 14px); }
+  .redesign-shell .spark-brand { gap: 5px; }
+  .redesign-shell .spark-brand-mark { width: 30px; height: 36px; }
+  .redesign-shell .spark-brand-type .spark-brand-auto { font-size: 12px; }
+  .redesign-shell .spark-brand-type .spark-brand-name { font-size: 15px; }
+  body:has(.redesign-shell) .theme-toggle { top: 9px; right: 10px; width: 42px; min-height: 44px; justify-content: center; font-size: 0; gap: 0; padding: 0; }
+  .home-greeting h1 { font-size: 26px; }
+  .home-greeting p { font-size: 14px; }
+  .student-home .operation-tabs { gap: 5px; }
+  .student-home .operation-tabs button { flex-direction: column; gap: 4px; font-size: clamp(11px,3.3vw,14px); padding: 7px 2px; }
+  .subject-meter { padding: 10px 12px 3px; }
+  .meter-heading h2 { font-size: 16px; }
+  .meter-heading strong { font-size: 24px; }
+  .meter-heading small, .meter-caption { font-size: 13px; }
+  .meter-caption > span > span { display: none; }
+  .meter-track { height: 8px; }
+  .round-options { grid-template-columns: minmax(92px,1fr) minmax(0,2.1fr); gap: 0 10px; margin-top: 14px; }
+  .round-options > label { font-size: 13px; }
+  .round-options select { padding: 8px; }
+  .round-extras { gap: 14px; margin: 14px 0; }
+  .start-dock {
+    position: sticky; bottom: 0; z-index: 4; grid-area: auto / 1 / auto / -1; order: 2; align-self: end;
+    background: var(--page); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); gap: 3px;
+    box-shadow: 0 -12px 14px -9px var(--page); border-top: 1px solid var(--line);
+  }
+  .start-dock > span { font-size: 12px; }
+  .student-home :is(button, select, input) { scroll-margin-block-end: 100px; }
+  .fact-picker { padding: 14px 10px 10px; }
+  .picker-heading h2 { font-size: 18px; }
+  .picker-help { font-size: 13px; }
+  .picker-help span { display: inline; }
+  .picker-actions { gap: 8px; flex-wrap: wrap; }
+  .picker-actions select { font-size: 16px; }
+  .picker-window { max-height: 53dvh; }
+  .redesign-shell .history-progress .report-heading { gap: 8px; }
+  .redesign-shell .history-progress .report-heading label { display: flex; align-items: center; gap: 12px; }
+  .redesign-shell .history-progress .report-heading select { font-size: 16px; }
+  .redesign-shell .history-progress .report-heading h2 { font-size: 19px; }
+  .saved-round { flex-wrap: wrap; gap: 2px; margin-bottom: 12px; }
+}
+@media (forced-colors: active) {
+  .picker-grid input { opacity: 1; position: static; width: 20px; height: 20px; }
+  .picker-grid label span { display: none; }
+}

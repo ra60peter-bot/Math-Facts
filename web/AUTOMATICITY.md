@@ -146,6 +146,28 @@ The five-second window applies to the start of speech. Timeouts count as
 incorrect and are excluded from spoken averages. Recognition can finish
 after the window closes. A partial number alone never earns a grade.
 
+## Optional daily challenge
+
+Each operation has its own daily challenge. The student’s stored time zone determines the day. The first start pins five ordered facts for that operation and day. The selection favors due recall checks, practice on difficult facts and new material, with least-recently reviewed facts available to fill gaps. A stable daily order breaks ties and different numerical answers are preferred. The ordinary scheduler randomizes presentation and determines which answers qualify for spaced recall.
+
+Ten graded answers complete the challenge. A disputed or unrecognized answer left unscored gets a replacement. Students can repeat a challenge, finish early, or practice any regular selection. Completing a challenge records participation without granting automatic mastery. The preview shows the mix without revealing the five prompts.
+
+## Achievements and reports
+
+Achievements are separate for each student and operation. The fact map still reflects current mastery after a lapse.
+
+| Achievement | Evidence |
+| --- | --- |
+| Lightning recall | Three different facts answered correctly within 1.50 seconds on the first try |
+| Memory master | Three different facts recalled quickly on later qualifying checks |
+| Personal best | A faster first-try average on a later day for the same set of at least three distinct facts, all correct and timed |
+| Comeback | Mastering a previously missed fact |
+| Perfect table | Simultaneous mastery of a complete first-operand group of at least five facts |
+| Consistency | At least three different facts answered correctly on each of three days, with gaps allowed |
+| Subject champion | Simultaneous mastery of every ordered fact in the operation |
+
+Perfect table and Subject champion remain earned after a later lapse. Comparisons such as Personal best and Consistency use saved sessions, so removing history can change them. The report compares up to three recent rounds with an equal number of earlier rounds. It compares speed only with at least three matching timed, correct facts in both groups. Students can open a suggested set in practice setup and adjust the facts and question count.
+
 ## Validation
 
 Run from `web`:
