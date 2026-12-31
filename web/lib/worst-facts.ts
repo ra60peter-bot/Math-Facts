@@ -4,7 +4,7 @@ import type { Operation } from "./learning";
 import type { ReportAttempt, ReportSession } from "./progress-report";
 import { hasComparableTime, isScoredAttempt } from "./practice-metrics";
 
-export const WORST_FACT_OPTIONS = [10, 15, 20, 30] as const;
+export const WORST_FACT_OPTIONS = [5, 10, 15, 20, 30] as const;
 const RECENT_ATTEMPTS = 10;
 const RECENCY_WEIGHT = 0.8;
 export type RankedFact = { card: FactCard; errorRate: number; correctMs: number | null; attempts: number; lastAt: number };
@@ -12,7 +12,7 @@ export type RankedFact = { card: FactCard; errorRate: number; correctMs: number 
 // Rank ordered facts within one student's operation. Errors take priority over
 // speed; the latest ten first attempts are weighted toward recent performance.
 // A retry/dispute is not evidence of weakness, and unknown timing is not speed.
-export function rankWorstFacts(operation: Operation, sessions: ReportSession[], progress?: AutomaticProgress | null): RankedFact[] {
+export function rankWorstFacts(operation: Operation, sessions: ReportSession[], progress?: AutomaticProgress | null, focus?: number): RankedFact[] {
   const cards = makeCards(operation);
   const validIds = new Set(cards.map(card => card.id));
   const attempts = new Map<string, ReportAttempt>();
@@ -43,6 +43,8 @@ export function rankWorstFacts(operation: Operation, sessions: ReportSession[], 
   }
   const ranked: RankedFact[] = [];
   for (const card of cards) {
+    // Toughest 5 retires verified facts. A later lapse makes them eligible again.
+    if (focus === 5 && progress?.facts[card.id]?.stage === "MAINTENANCE") continue;
     const recent = (grouped.get(card.id) ?? []).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, RECENT_ATTEMPTS);
     if (!recent.length) continue; // Unseen is unknown, not demonstrated weakness.
     let weight = 0, errors = 0, timedWeight = 0, duration = 0;

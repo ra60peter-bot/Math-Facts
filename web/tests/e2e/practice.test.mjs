@@ -19,6 +19,41 @@ async function enterStudent(page) {
   await button(page, /^Start practice/).waitFor();
 }
 
+test("Toughest 5 refreshes from the student's latest result and survives a reload", async t => {
+  const { page, api } = await launch(t, browser);
+  const seed = api.rounds.get(learnerA)[0];
+  api.rounds.set(learnerB, [{ ...seed, id: "33333333-3333-4333-8333-000000000001",
+    attempts: seed.attempts.slice(0, 6).map((attempt, i) => ({
+      ...attempt, fact: `${i + 2} × 2`, correct: false, answerCorrect: false, heard: "zero", responseMs: 1000,
+    })),
+  }]);
+  await enterStudent(page);
+  await button(page, /Multiplication$/).click();
+  await choose(page, /toughest facts/i, "Toughest 5");
+  const list = page.getByRole("region", { name: "My toughest 5" }).getByRole("listitem");
+  await list.first().waitFor();
+  const initial = await list.allTextContents();
+  assert.deepEqual(initial, ["2 × 2", "3 × 2", "4 × 2", "5 × 2", "6 × 2"]);
+  await button(page, /^Start practice/).click();
+  await speakAnswer(page);
+  await page.getByText(/Correct!/).first().waitFor();
+  await button(page, /End round early/).click();
+  await page.getByText(/Your round is synced/).waitFor();
+  const answered = api.rounds.get(learnerB)[0].attempts[0].fact;
+  assert.ok(initial.includes(answered));
+  const updated = [...initial.filter(fact => fact !== answered), "7 × 2"];
+  await button(page, /Next Toughest 5/).click();
+  await listen(page);
+  await button(page, /End round early/).click();
+  await page.getByText(/Your round is synced/).waitFor();
+  const saved = api.uploads.at(-1).progress.automaticity.session;
+  assert.deepEqual(saved.factIds, updated.map(fact => "mul-" + fact.replace(" × ", "-")));
+  await page.reload();
+  await enterStudent(page);
+  await list.first().waitFor();
+  assert.deepEqual(await list.allTextContents(), updated);
+});
+
 test("an owner can switch during loading, and student access stays read-only", async t => {
   const { page, api } = await launch(t, browser);
   await begin(page);

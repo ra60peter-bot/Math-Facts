@@ -28,6 +28,23 @@ test('mistakes rank before slow correct answers, then fast ones; reverse facts s
   assert.equal(rank('add',session([attempt(1)])).length,0);
 });
 
+test('Toughest 5 updates after practice, retires mastered facts, and admits them after a lapse',()=>{
+  assert.deepEqual([...WORST_FACT_OPTIONS],[5,10,15,20,30]);
+  const progress=A.createAutomaticProgress('student',makeCards('mul'));
+  const attempts=Array.from({length:6},(_,i)=>attempt(i+1,`${i+2} × 2`,false));
+  const five=()=>Array.from(rank('mul',session(attempts),progress,5).slice(0,5),r=>r.card.a);
+  assert.deepEqual(five(),[2,3,4,5,6]);
+  attempts.push(attempt(7,'2 × 2',true));
+  assert.deepEqual(five(),[3,4,5,6,7]);
+  progress.facts['mul-3-2'].stage='MAINTENANCE';
+  assert.deepEqual(five(),[4,5,6,7,2]);
+  assert.equal(rank('mul',session(attempts),progress,10).length,6);
+  for(const fact of Object.values(progress.facts)) fact.stage='MAINTENANCE';
+  assert.deepEqual(five(),[]);
+  progress.facts['mul-3-2'].stage='TRAINING';
+  assert.deepEqual(five(),[3]);
+});
+
 test('recent mistakes carry more weight and ten later independent successes remove old mistakes',()=>{
   const mixed=[attempt(1,'2 × 3',false),attempt(2,'3 × 2',true),attempt(3,'2 × 3',true),attempt(4,'3 × 2',false)];
   assert.equal(rank('mul',session(mixed))[0].card.id,'mul-3-2');
@@ -85,7 +102,7 @@ test('practice entry uses chosen weakest facts, while repeat and resume preserve
   const start=source.indexOf('  const startPractice = '),end=source.indexOf('  const restartRecognition = ',start);
   const code=ts.transpileModule(source.slice(start,end)+'\nglobalThis.start=startPractice;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   let saved;
-  const context={speechSupported:true,numberSpeechStatus:'ready',progressReady:true,operation:'mul',phase:'setup',questionCount:20,
+  const context={speechSupported:true,numberSpeechStatus:'ready',progressReady:true,operation:'mul',phase:'setup',questionCount:20,worstFactCount:5,
     automaticityRef:{current:A.createAutomaticProgress('student',makeCards('mul'))},
     practiceFactIds:new Set(['mul-7-8','mul-8-7']),selectedFacts:{mul:new Set(['mul-2-2'])},makeCards,
     microphonePassedRef:{current:true},preferences:{celebrationSound:false},numberSpeechActiveRef:{current:false},
@@ -95,9 +112,18 @@ test('practice entry uses chosen weakest facts, while repeat and resume preserve
     setPaused(){},retryRef:{},setPhase(){},setView(){},setSessionNotice(){},setPendingWrong(){},advance(){}};
   vm.runInNewContext(code,context);context.start();
   assert.deepEqual(Array.from(saved.session.factIds),['mul-7-8','mul-8-7']);assert.equal(saved.session.targetCount,20);
-  context.practiceFactIds=new Set(['mul-3-3']);context.start();
+  assert.equal(saved.session.toughestFive,true);
+  context.practiceFactIds=new Set();context.start();
   assert.deepEqual(Array.from(saved.session.factIds),['mul-7-8','mul-8-7'],'resuming cannot silently change active round');
+  context.practiceFactIds=new Set(['mul-3-3']);
   context.automaticityRef.current=A.endAutomaticSession(saved);context.phase='results';context.start();
   assert.deepEqual(Array.from(saved.session.factIds),['mul-7-8','mul-8-7'],'Repeat uses the completed session even if setup has since changed');
   assert.equal(saved.session.targetCount,20);
+  context.automaticityRef.current=A.endAutomaticSession(saved);
+  context.start(false,undefined,true);
+  assert.deepEqual(Array.from(saved.session.factIds),['mul-3-3'],'Next Toughest 5 takes the refreshed set');
+  assert.equal(saved.session.toughestFive,true);
+  context.automaticityRef.current=A.endAutomaticSession(saved);
+  context.phase='setup';context.worstFactCount=null;context.start();
+  assert.equal(saved.session.toughestFive,undefined,'manually choosing a small set does not turn on adaptive selection');
 });

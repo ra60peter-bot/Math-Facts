@@ -42,6 +42,10 @@
 .round-extras, .focus-help { grid-column: 1 / -1; min-width: 0; }
 .round-extras { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; margin-top: 18px; }
 .focus-help { margin-top: 10px; color: var(--muted); font-size: 14px; }
+.toughest-five { padding: 14px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+.toughest-five strong { display: block; color: var(--ink); font-size: 17px; }
+.toughest-five ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; padding: 0; list-style: none; }
+.toughest-five li { padding: 5px 12px; border-radius: 8px; background: var(--selected); color: var(--teal); font-weight: 700; font-size: 17px; }
 .fact-picker { padding: 12px 18px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; min-width: 0; }
 .picker-heading { flex-wrap: wrap; gap: 4px 12px; }
 .picker-heading h2 { margin: 0; font-size: 20px; }

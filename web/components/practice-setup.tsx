@@ -91,7 +91,18 @@ export function PracticeSetup({ name, operation, setOperation, summary, progress
       </>}
       {!unfinished && focus !== null && <div className="focus-help" id="focus-help" aria-live="polite">
         {!historyLoaded ? historyError ? <>{historyError} <button className="text-button" onClick={retryHistory}>Retry history</button></> :
-          "Checking your past answers…" : !rankedCount ? "Try a few facts first, or choose your own below." :
+          "Checking your past answers…" : focus === 5 ? <section className="toughest-five" aria-label="My toughest 5">
+            <strong>My toughest 5</strong>
+            {count > 0 ? <>
+              <ul>{Array.from(selected, id => {
+                const [, a, b] = id.split("-");
+                return <li key={id}>{a} {operationSymbol(operation)} {b}</li>;
+              })}</ul>
+              <span>We update this list after every round. Facts you master drop out.</span>
+              {count < 5 && <span> Only facts you’ve tried are included.</span>}
+            </> : <span>{summary?.verified ? "You’ve mastered the facts on this list! Choose your own below to keep practicing." :
+              "Choose a few facts below and play a round so we can find your toughest ones."}</span>}
+          </section> : !rankedCount ? "Try a few facts first, or choose your own below." :
           <>Picked {count} {count === 1 ? "fact" : "facts"} from your history. Recent mistakes come first, then slower correct answers.
             {count < focus && " Only facts you’ve tried are included."}</>}
       </div>}

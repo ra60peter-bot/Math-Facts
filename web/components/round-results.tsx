@@ -22,6 +22,7 @@ type ResultsProps = {
   connected: boolean;
   retrySync: () => void;
   canRepeat: boolean;
+  nextFive?: () => void;
   repeat: () => void;
   choose: () => void;
   history: () => void;
@@ -30,7 +31,7 @@ type ResultsProps = {
 function Stat({ label, value }: { label: string; value: string }) { return <div className="stat"><strong>{value}</strong><span className="muted">{label}</span></div>; }
 
 export function RoundResults({ session, progress, studentId, studentName, preferences, celebrating, dismissCelebration,
-  notice, syncMessage, connected, retrySync, canRepeat, repeat, choose, history }: ResultsProps) {
+  notice, syncMessage, connected, retrySync, canRepeat, nextFive, repeat, choose, history }: ResultsProps) {
   const { scored, timed, timeouts, correct, averageMs } = practiceMetrics(session.attempts);
   return <div className="setup round-results">
     {celebrating && <SessionCelebration choice={celebrating} onFinished={dismissCelebration}
@@ -50,7 +51,8 @@ export function RoundResults({ session, progress, studentId, studentName, prefer
       <Stat label="Spoken response average" value={averageMs === null ? "—" : `${(averageMs / 1000).toFixed(2)}s`}/>
     </div>
     <div className="form-row">
-      <button className="button primary" onClick={repeat} disabled={!canRepeat}>Repeat this round →</button>
+      {nextFive && <button className="button primary" onClick={nextFive} disabled={!canRepeat}>Next Toughest 5 →</button>}
+      <button className={nextFive ? "button secondary" : "button primary"} onClick={repeat} disabled={!canRepeat}>Repeat this round →</button>
       <button className="button secondary" onClick={choose}>Choose other facts</button>
       <button className="button secondary" onClick={history}>View history</button>
     </div>

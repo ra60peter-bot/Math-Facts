@@ -1,6 +1,8 @@
 # Auto Math Facts web app
 
-The voice-only Next.js application at [automathfacts.com](https://automathfacts.com) uses Supabase for accounts and cross-device progress. Each student can choose addition, subtraction or multiplication, any set of facts and a round length. Students can also select a single times table or focus on their toughest 10, 15, 20 or 30 practiced facts.
+The voice-only Next.js application at [automathfacts.com](https://automathfacts.com) uses Supabase for accounts and cross-device progress. Each student can choose addition, subtraction or multiplication, any set of facts and a round length. Students can also select a single times table or focus on their toughest 5, 10, 15, 20 or 30 practiced facts.
+
+**Toughest 5** shows up to five facts the student has tried and has yet to master in the selected operation. Recent mistakes weigh most, followed by slower correct answers. **Next Toughest 5** uses the updated ranking after each round, while **Repeat this round** keeps the original set. A mastered fact becomes eligible again if it slips out of mastery.
 
 ## Run locally
 

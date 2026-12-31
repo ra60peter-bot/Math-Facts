@@ -27,6 +27,7 @@ export type AttemptEvent = {
 export type AutomaticSession = {
   id: string; startedAt: number; endedAt: number | null; operation: Operation; factIds: string[]; targetCount: number;
   challengeKey?: string;
+  toughestFive?: true;
   counts: Record<string, number>; fastStreaks: Record<string, number>; active: string[]; finished: string[];
   allocationPosition: number; coverageOrder: string[]; presentedCount: number; gradedCount: number;
   current: Presentation | null; status: "active" | "paused" | "ended";
@@ -107,7 +108,7 @@ export function challengeKeyFor(operation: Operation, now: number, timeZone: str
   return operation + "/" + practiceDate(now, timeZone);
 }
 
-export function startAutomaticSession(progress: AutomaticProgress, options: { id: string; cards: FactCard[]; operation: Operation; targetCount: number; challengeKey?: string }, clock: Clock = Date.now, random = Math.random) {
+export function startAutomaticSession(progress: AutomaticProgress, options: { id: string; cards: FactCard[]; operation: Operation; targetCount: number; challengeKey?: string; toughestFive?: boolean }, clock: Clock = Date.now, random = Math.random) {
   // Resume unfinished work without resetting its count or warm streaks.
   if (progress.session && progress.session.status !== "ended") return resumeAutomaticSession(progress, clock);
   const next = copy(progress, clock());
@@ -117,6 +118,7 @@ export function startAutomaticSession(progress: AutomaticProgress, options: { id
   const order = [...ids];
   for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
   next.session = { id: options.id, startedAt: clock(), endedAt: null, operation: options.operation, factIds: ids, targetCount: options.targetCount, counts: {}, fastStreaks: {}, active: [], finished: [], allocationPosition: 0, coverageOrder: order, presentedCount: 0, gradedCount: 0, current: null, status: "active" };
+  if (options.toughestFive && !options.challengeKey && ids.length <= 5) next.session.toughestFive = true;
   if (options.challengeKey && options.targetCount === C.dailyChallengeQuestions &&
       ids.length === C.dailyChallengeFacts && new Set(ids).size === ids.length &&
       options.cards.every(card => card.operation === options.operation) &&

@@ -210,8 +210,9 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   const [pendingChallenge, setPendingChallenge] = useState<Challenge>();
   const [sessions, setSessions] = useState<SavedSession[]>([]);
   const worstFactCount = worstFactCounts[operation];
-  const rankedFacts = useMemo(() => worstFactCount !== null && historyLoaded && view === "practice" && (phase === "setup" || phase === "mic-check")
-    ? rankWorstFacts(operation, sessions, automaticity) : [], [worstFactCount, view, phase, operation, sessions, automaticity, historyLoaded]);
+  const refreshFive = phase === "results" && !!completedSnapshot?.session?.toughestFive && worstFactCount === 5;
+  const rankedFacts = useMemo(() => worstFactCount !== null && historyLoaded && view === "practice" && (phase === "setup" || phase === "mic-check" || refreshFive)
+    ? rankWorstFacts(operation, sessions, automaticity, worstFactCount) : [], [worstFactCount, view, phase, operation, sessions, automaticity, historyLoaded, refreshFive]);
   const practiceFactIds = worstFactCount === null ? selectedFacts[operation]
     : new Set(rankedFacts.slice(0, worstFactCount).map(item => item.card.id));
   const [current, setCurrent] = useState<FactCard | null>(null);
@@ -387,9 +388,11 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         : createAutomaticProgress(id, [...makeCards("add"), ...makeCards("sub"), ...makeCards("mul")], data.states, Intl.DateTimeFormat().resolvedOptions().timeZone);
       automaticityRef.current = auto; setAutomaticity(auto);
       statesRef.current = data.states; setSessions(data.sessions);
-      const lastRound = auto.session?.challengeKey && auto.session.status === "ended" ? null : auto.session;
-      setOperation(auto.session?.operation ?? "add"); setQuestionCount(lastRound?.targetCount ?? 50);
-      setWorstFactCounts({ add: null, sub: null, mul: null });
+      const savedRound = auto.session?.challengeKey && auto.session.status === "ended" ? null : auto.session;
+      const lastRound = savedRound?.toughestFive ? null : savedRound;
+      setOperation(auto.session?.operation ?? "add");
+      setQuestionCount(savedRound?.targetCount ?? 50);
+      setWorstFactCounts({ add: null, sub: null, mul: null, ...(savedRound?.toughestFive && { [savedRound.operation]: 5 }) });
       setSelectedFacts({
         add: new Set(lastRound?.operation === "add" ? lastRound.factIds : makeCards("add").map(c => c.id)),
         sub: new Set(lastRound?.operation === "sub" ? lastRound.factIds : makeCards("sub").map(c => c.id)),
@@ -619,14 +622,15 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
   });
   useEffect(() => { startListeningRef.current = startListening; }, [startListening]);
 
-  const startPractice = (checked = false, challenge?: Challenge) => {
+  const startPractice = (checked = false, challenge?: Challenge, useUpdatedSet = false) => {
     if (!speechSupported || numberSpeechStatus === "loading" || !progressReady || !automaticityRef.current) return;
     // Repeat preserves the completed round's exact facts. A new targeted round
     // recomputes the weakest facts using the student's latest saved results.
     const previous = automaticityRef.current;
-    const repeat = phase === "results" ? previous.session : null;
-    const chosenIds = repeat ? new Set(repeat.factIds) : practiceFactIds;
-    const cards = challenge?.cards ?? makeCards(operation).filter(card => chosenIds.has(card.id));
+    const repeat = phase === "results" && !useUpdatedSet ? previous.session : null;
+    const fixed = previous.session?.status === "ended" ? repeat : previous.session;
+    const chosenIds = fixed ? new Set(fixed.factIds) : practiceFactIds;
+    const cards = challenge?.cards ?? makeCards(fixed?.operation ?? operation).filter(card => chosenIds.has(card.id));
     if (!cards.length) return;
     if (!checked && !microphonePassedRef.current && !microphoneConfirmed()) { setPendingChallenge(challenge); setPhase("mic-check"); return; }
     if (preferences.celebrationSound) prepareCelebrationAudio();
@@ -634,14 +638,15 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
     setCelebrating(null);
     const next = previous.session && previous.session.status !== "ended"
       ? resumeAutomaticSession(previous)
-      : startAutomaticSession(previous, { id: crypto.randomUUID(), operation, cards,
+      : startAutomaticSession(previous, { id: crypto.randomUUID(), operation: repeat?.operation ?? operation, cards,
+          toughestFive: !challenge && (repeat ? repeat.toughestFive : worstFactCount === 5),
           targetCount: challenge ? AUTOMATICITY_CONFIG.dailyChallengeQuestions : repeat?.targetCount ?? questionCount,
           challengeKey: challenge?.challengeKey ?? repeat?.challengeKey });
     const round = next.session!;
     setOperation(round.operation);
     if (!round.challengeKey && !challenge) {
       setQuestionCount(round.targetCount);
-      setSelectedFacts(current => ({ ...current, [round.operation]: new Set(round.factIds) }));
+      if (!round.toughestFive) setSelectedFacts(current => ({ ...current, [round.operation]: new Set(round.factIds) }));
     }
     persistAutomaticity(next);
     setPaused(false); retryRef.current = false; setPhase("practice"); setView("practice"); setSessionNotice(""); setPendingWrong(null);
@@ -895,6 +900,7 @@ function PracticeApp({ student, initialView = "practice", cloudUser, account = n
         celebrating={celebrating} dismissCelebration={dismissCelebration} notice={sessionNotice}
         syncMessage={syncMessage} connected={connected} retrySync={() => syncRef.current?.sync()}
         canRepeat={speechSupported && numberSpeechStatus !== "loading" && progressReady}
+        nextFive={refreshFive && practiceFactIds.size > 0 ? () => startPractice(false, undefined, true) : undefined}
         repeat={() => startPractice()} choose={() => setPhase("setup")} history={() => setView("history")}/>
     ) : (
       <div className="setup student-home">
